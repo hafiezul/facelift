@@ -5,6 +5,20 @@ T3 Code's own interface with small patches applied. There is one build, and it i
 | Patch | What it does |
 | --- | --- |
 | [`01-context-breakdown`](./patches/01-context-breakdown.patch) | Shows cached input (with its share of all input), new input and output under **Context** in the thread details card. A cache miss reads `0 (0%)`. "New input" includes tokens written to the cache. |
+| [`02-slack-layout`](./patches/02-slack-layout.patch) | Rearranges T3 Code like Slack while the [Slack theme](../themes/slack.json) is selected. Other themes keep the normal layout. |
+
+## Theme layouts
+
+A layout switches on with its theme, so there is nothing extra to turn on. It finds the theme by name, so keep the Slack theme named **Slack**.
+
+The Slack layout changes:
+
+- **Sidebar:** threads are one-line `#` channels under collapsible project headings, bold while unread. Details a row leaves out, such as the branch, are in its hover card.
+- **Top bar:** `# thread title` first, then the project.
+- **Messages:** one column on the left with an avatar, name and time, and a line for each new day. With a mouse, the message under the pointer lights up and its actions float at its top right.
+- **Message box:** says `Message #thread-title` when T3 Code has no suggested prompt to show.
+
+Your own sidebar row layout is not used while the Slack layout is on. It comes back when you pick another theme.
 
 ## Build
 
