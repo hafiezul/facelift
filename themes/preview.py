@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Draw a mock T3 Code window for every theme in themes/, in light and dark mode.
 
-Writes previews/<theme>-light.svg and previews/<theme>-dark.svg. These are
+Writes themes/previews/<theme>-light.svg and <theme>-dark.svg. These are
 illustrations built from each theme's color roles and T3 Code's own layout
 (256px sidebar, 52px chat header, 36px thread rows, centered chat column),
 not real screenshots.
 
-Run from the repo root: python3 scripts/previews.py
+Run from the repo root: python3 themes/preview.py
 """
 import json
 import pathlib
 from html import escape
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+THEMES = pathlib.Path(__file__).resolve().parent
 W, H = 1100, 640
 SIDEBAR_W = 256
 HEADER_H = 52
@@ -274,16 +274,16 @@ def render(slug, theme, mode):
 
 
 def main():
-    dest = ROOT / "previews"
+    dest = THEMES / "previews"
     dest.mkdir(exist_ok=True)
     for old in dest.glob("*.svg"):
         old.unlink()
-    for path in sorted((ROOT / "themes").glob("*.json")):
+    for path in sorted(THEMES.glob("*.json")):
         theme = json.loads(path.read_text())
         for mode in ("light", "dark"):
             out = dest / f"{path.stem}-{mode}.svg"
             out.write_text(render(path.stem, theme, mode))
-            print(out.relative_to(ROOT))
+            print(out.relative_to(THEMES.parent))
 
 
 if __name__ == "__main__":

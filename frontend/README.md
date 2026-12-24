@@ -1,6 +1,6 @@
-# Frontend patches
+# Custom frontend
 
-Small changes to T3 Code's own interface. Each patch is one feature, so removing a feature means deleting its file and building again.
+T3 Code's own interface with small patches applied. There is one build, and it includes every patch. Each patch is one feature, so removing a feature means deleting its file and building again.
 
 | Patch | What it does |
 | --- | --- |
