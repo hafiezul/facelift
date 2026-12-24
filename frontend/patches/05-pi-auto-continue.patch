@@ -1,0 +1,912 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 85d27c2f..09a61d3e 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -49,6 +49,7 @@ import { useComposerResume } from "./chat/useComposerResume";
+ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
+ import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
+ import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
++import { piLimitBannerItem } from "./chat/PiLimitRecovery";
+ import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+ import {
+   isThreadEnvironmentLocked,
+@@ -3193,6 +3194,7 @@ export default function ChatView(props: ChatViewProps) {
+       : null,
+     messages,
+   );
++  const piLimitBanner = piLimitBannerItem(activeThreadShell, providerStatuses);
+   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+   const composerBannerItems = (() => {
+     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+@@ -3244,7 +3246,7 @@ export default function ChatView(props: ChatViewProps) {
+             ),
+           ]
+         : [];
+-    const limitRecoveryItems = limitRecoveryBanner === null ? [] : [limitRecoveryBanner];
++    const limitRecoveryItems = [limitRecoveryBanner, piLimitBanner].filter((item) => item !== null);
+     const extensionStatusBanner = extensionStatusBannerItem(
+       deriveProviderExtensionStatuses(serverProjection),
+     );
+diff --git a/apps/web/src/components/chat/PiLimitRecovery.tsx b/apps/web/src/components/chat/PiLimitRecovery.tsx
+new file mode 100644
+index 00000000..a4d0fd8d
+--- /dev/null
++++ b/apps/web/src/components/chat/PiLimitRecovery.tsx
+@@ -0,0 +1,369 @@
++// oxlint-disable t3code/no-untranslated-copy -- A personal patch, in English only.
++import { useAtomValue } from "@effect/atom-react";
++import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import {
++  isAtomCommandInterrupted,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
++import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
++import type { ServerProvider } from "@t3tools/contracts/server";
++import { GaugeIcon } from "lucide-react";
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useNowMinute } from "../../hooks/useNowMinute";
++import { useClientSettings } from "../../hooks/useSettings";
++import { newMessageId } from "../../lib/utils";
++import { useQuietThreadShells } from "../../state/entities";
++import { useConnectedEnvironmentIds } from "../../state/environments";
++import { useEnvironmentQuery } from "../../state/query";
++import { serverEnvironment } from "../../state/server";
++import { threadEnvironment } from "../../state/threads";
++import { useAtomCommand } from "../../state/use-atom-command";
++import { useOrchestrationCommand } from "../../state/use-orchestration-command";
++import { formatUpcomingTimestamp } from "../../timestampFormat";
++import { InlineButton } from "../ui/button";
++import { toastManager } from "../ui/toast";
++import type { ComposerBannerStackItem } from "./ComposerBannerStack";
++import { limitsCheckedAt, PiLimitsLinks, resolvePiLimitsLink } from "./PiLimitsLink.logic";
++import { NO_LINKS, piLimitsLinksKey } from "./PiLimitsLink";
++import {
++  continuesAtMs,
++  continueTaskInput,
++  isRecentFailure,
++  linkedLimitReset,
++  needsLinkedLimits,
++  PI_CONTINUE_PROMPT,
++  piLimitFailure,
++  piLimitTask,
++  shouldAutoContinue,
++  staleTaskAction,
++  type PiLimitFailure,
++} from "./piLimitRecovery.logic";
++import { resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
++
++const CHECK_MS = 60_000;
++const NO_PROVIDERS: readonly ServerProvider[] = [];
++const NO_SOURCES: UsageLimitSourceSnapshots = [];
++const NO_TASKS: readonly ScheduledTask[] = [];
++
++interface LimitedThread {
++  readonly thread: EnvironmentThreadShell;
++  readonly failure: PiLimitFailure;
++  readonly resetMs: number | null;
++  /** The linked provider has to be read again to learn the reset time. */
++  readonly awaitsLimits: boolean;
++}
++
++/** The environment's Pi threads that a plan limit stopped, and the tasks that continue them. */
++function usePiLimits(environmentId: EnvironmentId) {
++  const threads = useQuietThreadShells().filter((thread) => thread.environmentId === environmentId);
++  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
++  const providers =
++    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? NO_PROVIDERS;
++  const sources = config?.usageLimitSources ?? NO_SOURCES;
++  const [links] = useLocalStorage(piLimitsLinksKey(environmentId), NO_LINKS, PiLimitsLinks);
++  const tasksQuery = useEnvironmentQuery(
++    serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
++  );
++
++  const readLimited = (nowMs: number): LimitedThread[] =>
++    threads.flatMap((thread) => {
++      const failure = piLimitFailure(thread);
++      const { instanceId, model } = thread.modelSelection;
++      const provider = providers.find((entry) => entry.instanceId === instanceId);
++      if (failure === null || provider?.driver !== "pi") return [];
++      if (!needsLinkedLimits(failure, nowMs)) {
++        return [{ thread, failure, resetMs: failure.resetMs, awaitsLimits: false }];
++      }
++      const choice = resolvePiLimitsLink(instanceId, model, providers, sources, links)?.choice;
++      const linked = choice ? providers.find((entry) => entry.instanceId === choice) : undefined;
++      if (linked === undefined) return [{ thread, failure, resetMs: null, awaitsLimits: false }];
++      const checkedAt = limitsCheckedAt(linked, sources);
++      const limits = resolveThreadDetailsLimits(linked.instanceId, null, providers, sources, nowMs);
++      const windows =
++        limits?.kind === "instance"
++          ? limits.limits.windows
++          : (limits?.windows ?? []).map((window) => ({
++              usedPercent: window.usedPercent,
++              // The first account of a hub to reset can take the thread again.
++              ...earliestReset(window.members.map((member) => member.window.resetsAt)),
++            }));
++      return [
++        {
++          thread,
++          failure,
++          resetMs: linkedLimitReset(windows, checkedAt, failure.failedAtMs),
++          awaitsLimits: checkedAt === undefined || Date.parse(checkedAt) < failure.failedAtMs,
++        },
++      ];
++    });
++
++  return {
++    threads,
++    readLimited,
++    tasks: tasksQuery.data?.tasks ?? null,
++    autoResumes: config?.settings?.autoResumeLimitedThreads === true,
++  };
++}
++
++function earliestReset(resets: ReadonlyArray<string | undefined>): { resetsAt?: string } {
++  const times = resets.map((at) => Date.parse(at ?? "")).filter(Number.isFinite);
++  return times.length === 0 ? {} : { resetsAt: new Date(Math.min(...times)).toISOString() };
++}
++
++/** Schedules the continuation of limited Pi threads, whichever thread is open. */
++function PiLimitWatcher({ environmentId }: { readonly environmentId: EnvironmentId }) {
++  const { threads, readLimited, tasks, autoResumes } = usePiLimits(environmentId);
++  const canSchedule = useAtomValue(
++    serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
++  );
++  const upsert = useAtomCommand(serverEnvironment.upsertScheduledTask, { reportFailure: false });
++  const setEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
++    reportFailure: false,
++  });
++  const remove = useAtomCommand(serverEnvironment.deleteScheduledTask, { reportFailure: false });
++  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
++    reportFailure: false,
++  });
++  const inFlight = useRef(new Set<string>());
++
++  const check = useEffectEvent(() => {
++    if (tasks === null || !canSchedule) return;
++    const nowMs = Date.now();
++    const once = (key: string, run: () => Promise<unknown>) => {
++      if (inFlight.current.has(key)) return;
++      inFlight.current.add(key);
++      void run().finally(() => inFlight.current.delete(key));
++    };
++    for (const task of tasks) {
++      const action = staleTaskAction(
++        task,
++        threads.find((thread) => thread.id === task.threadId),
++        nowMs,
++      );
++      if (action === "delete") {
++        once(task.id, () => remove({ environmentId, input: { id: task.id } }));
++      } else if (action === "pause") {
++        once(task.id, () => setEnabled({ environmentId, input: { id: task.id, enabled: false } }));
++      }
++    }
++    if (!autoResumes) return;
++    const limited = readLimited(nowMs);
++    for (const { thread, failure, resetMs } of limited) {
++      if (resetMs === null || !shouldAutoContinue({ thread, failure, resetMs, tasks, nowMs })) {
++        continue;
++      }
++      once(failure.runId, () =>
++        upsert({ environmentId, input: continueTaskInput(thread, failure.runId, resetMs) }),
++      );
++    }
++    if (limited.some((entry) => entry.awaitsLimits)) {
++      // Shares its cooldown with the Usage page.
++      refreshUsageLimits(
++        environmentId,
++        () => refreshProviders({ environmentId, input: { limitsOnly: true, fresh: false } }),
++        true,
++      ).catch(() => undefined);
++    }
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Writes tasks to the server when a thread stops on a limit.
++  useEffect(() => check());
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A timer, for what changes with time alone.
++  useEffect(() => {
++    const timer = setInterval(() => check(), CHECK_MS);
++    return () => clearInterval(timer);
++  }, []);
++  return null;
++}
++
++export function PiLimitCoordinator() {
++  return useConnectedEnvironmentIds().map((environmentId) => (
++    <PiLimitWatcher key={environmentId} environmentId={environmentId} />
++  ));
++}
++
++function PiLimitActions({
++  environmentId,
++  limited,
++  siblings,
++  nowMs,
++  task,
++}: {
++  readonly environmentId: EnvironmentId;
++  readonly limited: LimitedThread;
++  readonly siblings: readonly LimitedThread[];
++  readonly nowMs: number;
++  readonly task: ScheduledTask | undefined;
++}) {
++  const [busy, setBusy] = useState(false);
++  const upsert = useAtomCommand(serverEnvironment.upsertScheduledTask, { reportFailure: false });
++  const setEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
++    reportFailure: false,
++  });
++  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
++  const canSchedule = useAtomValue(
++    serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
++  );
++  const { thread, failure, resetMs } = limited;
++
++  type Outcome = Awaited<ReturnType<typeof upsert | typeof setEnabled | typeof startTurn>>;
++  const act = async (title: string, run: () => Promise<readonly Outcome[]>) => {
++    setBusy(true);
++    const failed = (await run()).find(
++      (result) => result._tag === "Failure" && !isAtomCommandInterrupted(result),
++    );
++    setBusy(false);
++    if (failed?._tag === "Failure") {
++      toastManager.add({
++        type: "error",
++        title,
++        description: thrownErrorMessage(squashAtomCommandFailure(failed)) ?? "An error occurred.",
++      });
++    }
++  };
++  const continueNow = (entries: readonly LimitedThread[]) =>
++    act(entries.length > 1 ? "Could not continue every thread" : "Could not continue", () =>
++      Promise.all(
++        entries.map((entry) =>
++          startTurn({
++            environmentId,
++            input: {
++              threadId: entry.thread.id,
++              message: {
++                messageId: newMessageId(),
++                role: "user",
++                text: PI_CONTINUE_PROMPT,
++                attachments: [],
++              },
++              modelSelection: entry.thread.modelSelection,
++              runtimeMode: entry.thread.runtimeMode,
++              interactionMode: entry.thread.interactionMode,
++            },
++          }),
++        ),
++      ),
++    );
++
++  const isScheduled = continuesAtMs(task) !== null;
++  const canContinueLater = canSchedule && resetMs !== null && resetMs > nowMs;
++  return (
++    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
++      {task !== undefined && isScheduled ? (
++        <InlineButton
++          touchTarget="padded"
++          disabled={busy}
++          onClick={() =>
++            void act("Could not cancel", async () => [
++              await setEnabled({ environmentId, input: { id: task.id, enabled: false } }),
++            ])
++          }
++        >
++          Cancel
++        </InlineButton>
++      ) : canContinueLater ? (
++        <InlineButton
++          touchTarget="padded"
++          disabled={busy}
++          onClick={() =>
++            void act("Could not schedule", async () => [
++              await upsert({
++                environmentId,
++                input: continueTaskInput(thread, failure.runId, resetMs),
++              }),
++            ])
++          }
++        >
++          Continue at reset
++        </InlineButton>
++      ) : null}
++      <InlineButton
++        touchTarget="padded"
++        disabled={busy}
++        onClick={() => void continueNow([limited])}
++      >
++        Continue now
++      </InlineButton>
++      {siblings.length > 1 ? (
++        <InlineButton
++          touchTarget="padded"
++          disabled={busy}
++          onClick={() => void continueNow(siblings)}
++        >
++          {`Continue all ${siblings.length}`}
++        </InlineButton>
++      ) : null}
++    </span>
++  );
++}
++
++/** The open thread among the limited ones, with the others that wait for the same limit. */
++function usePiLimitNotice(environmentId: EnvironmentId, threadId: ThreadId) {
++  const { readLimited, tasks } = usePiLimits(environmentId);
++  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
++  const all = readLimited(nowMs);
++  const limited = all.find((entry) => entry.thread.id === threadId);
++  if (limited === undefined) return null;
++  return {
++    limited,
++    nowMs,
++    task: piLimitTask(tasks ?? NO_TASKS, limited.failure.runId),
++    siblings: all.filter(
++      (entry) =>
++        entry === limited ||
++        (entry.failure.source === limited.failure.source && isRecentFailure(entry.failure, nowMs)),
++    ),
++  };
++}
++
++interface PiLimitNoticeProps {
++  readonly environmentId: EnvironmentId;
++  readonly threadId: ThreadId;
++}
++
++function PiLimitDescription({ environmentId, threadId }: PiLimitNoticeProps) {
++  const notice = usePiLimitNotice(environmentId, threadId);
++  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
++  if (notice === null) return null;
++  const { nowMs, task } = notice;
++  const { resetMs } = notice.limited;
++  const time = (ms: number) => formatUpcomingTimestamp(new Date(ms).toISOString(), timestampFormat);
++  const continuesMs = continuesAtMs(task);
++  if (continuesMs !== null) return `Continues ${time(continuesMs)}`;
++  if (resetMs === null) return "Reset time unknown";
++  return `${resetMs > nowMs ? "Resets" : "Reset"} ${time(resetMs)}`;
++}
++
++function PiLimitNoticeActions({ environmentId, threadId }: PiLimitNoticeProps) {
++  const notice = usePiLimitNotice(environmentId, threadId);
++  return notice === null ? null : <PiLimitActions environmentId={environmentId} {...notice} />;
++}
++
++/**
++ * The notice above the composer of a Pi thread that a plan limit stopped. Only its own parts follow
++ * the other threads, so the chat view does not.
++ */
++export function piLimitBannerItem(
++  thread: EnvironmentThreadShell | null,
++  providers: readonly ServerProvider[],
++): ComposerBannerStackItem | null {
++  const failure = thread && piLimitFailure(thread);
++  if (thread === null || failure === null) return null;
++  const { instanceId } = thread.modelSelection;
++  if (providers.find((entry) => entry.instanceId === instanceId)?.driver !== "pi") return null;
++  const props = { environmentId: thread.environmentId, threadId: thread.id };
++  return {
++    id: `pi-limit:${failure.runId}`,
++    variant: "warning",
++    group: "environment",
++    icon: <GaugeIcon />,
++    title: "Usage limit reached",
++    description: <PiLimitDescription {...props} />,
++    actions: <PiLimitNoticeActions key={failure.runId} {...props} />,
++  };
++}
+diff --git a/apps/web/src/components/chat/PiLimitsLink.tsx b/apps/web/src/components/chat/PiLimitsLink.tsx
+index 925eca03..a9bb1219 100644
+--- a/apps/web/src/components/chat/PiLimitsLink.tsx
++++ b/apps/web/src/components/chat/PiLimitsLink.tsx
+@@ -34,7 +34,9 @@ type PiLimitsLinkControl = PiLimitsLink & {
+   readonly choose: (choice: ProviderInstanceId | null) => void;
+ };
+ 
+-const NO_LINKS: PiLimitsLinks = {};
++export const NO_LINKS: PiLimitsLinks = {};
++export const piLimitsLinksKey = (environmentId: EnvironmentId) =>
++  `t3code:thread-details:pi-limits:${environmentId}`;
+ const NONE = "none:";
+ const RETRY_MS = 60_000;
+ 
+@@ -47,7 +49,7 @@ export function usePiLimitsLink(input: {
+   readonly sources: UsageLimitSourceSnapshots;
+ }): PiLimitsLinkControl | null {
+   const [links, setLinks] = useLocalStorage(
+-    `t3code:thread-details:pi-limits:${input.environmentId}`,
++    piLimitsLinksKey(input.environmentId),
+     NO_LINKS,
+     PiLimitsLinks,
+   );
+diff --git a/apps/web/src/components/chat/piLimitRecovery.logic.test.ts b/apps/web/src/components/chat/piLimitRecovery.logic.test.ts
+new file mode 100644
+index 00000000..80f9acf4
+--- /dev/null
++++ b/apps/web/src/components/chat/piLimitRecovery.logic.test.ts
+@@ -0,0 +1,221 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  continuesAtMs,
++  continueTaskInput,
++  linkedLimitReset,
++  piLimitFailure,
++  piLimitReset,
++  shouldAutoContinue,
++  staleTaskAction,
++} from "./piLimitRecovery.logic";
++
++const FAILED_AT = Date.parse("2026-12-24T05:12:00.000Z");
++const MINUTE = 60_000;
++const HOUR = 60 * MINUTE;
++
++function limitedThread(overrides: Record<string, unknown> = {}, lastError = "429 quota exceeded") {
++  return {
++    id: "thread-1",
++    projectId: "project-1",
++    archivedAt: null,
++    settledOverride: null,
++    hasPendingApprovals: false,
++    hasPendingUserInput: false,
++    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
++    latestRun: { runId: "run-1", status: "failed", completedAt: "2026-12-24T05:12:00.000Z" },
++    runtime: {
++      status: "failed",
++      lastError,
++      lastErrorClass: "provider_error",
++      providerInstanceId: "pi",
++    },
++    modelSelection: { instanceId: "pi", model: "claude-code/claude-opus-5-6" },
++    runtimeMode: "full-access",
++    interactionMode: "default",
++    ...overrides,
++  } as unknown as EnvironmentThreadShell;
++}
++
++function task(overrides: Record<string, unknown> = {}) {
++  return {
++    id: "scheduled-task:facelift-pi-limit:run-1",
++    threadId: "thread-1",
++    enabled: true,
++    schedule: { type: "once", runAt: "2026-12-24T09:00:00.000Z" },
++    modelSelection: { instanceId: "pi", model: "claude-code/claude-opus-5-6" },
++    lastRunAt: null,
++    lastRunStatus: "never",
++    ...overrides,
++  } as unknown as Parameters<typeof staleTaskAction>[0];
++}
++
++describe("piLimitReset", () => {
++  it.each([
++    ["You have hit your ChatGPT usage limit (plus plan). Try again in ~59 min.", 59 * MINUTE],
++    [
++      "Quota reached. Please wait 4h5m42s. Next: switch models or try again after reset.",
++      14_742_000,
++    ],
++    [
++      '429: {"message":"You\'ve reached your 5-hour usage limit for your plan. Your limit resets at 2026-12-24T11:17:48.400Z. Please wait for the window to reset or upgrade your plan to continue.","type":"rate_limit_error","code":"RATE_LIMITED"}',
++      Date.parse("2026-12-24T11:17:48.400Z") - FAILED_AT,
++    ],
++    [
++      "Incomplete Claude Code upstream response (status 429, capture incomplete, upstream said: This request would exceed your account's rate limit. Please try again later.) Your limit resets at 2026-12-24 15:00 +08:00.",
++      Date.parse("2026-12-24T07:00:00.000Z") - FAILED_AT,
++    ],
++    [
++      "Claude usage limit reached (5-hour). Your limit resets at 2026-12-24 15:00 +08:00.",
++      Date.parse("2026-12-24T07:00:00.000Z") - FAILED_AT,
++    ],
++    [
++      "The usage limit has been reached. Your limit resets at 2026-12-24 02:30 -04:30.",
++      Date.parse("2026-12-24T07:00:00.000Z") - FAILED_AT,
++    ],
++  ])("reads the time from %s", (error, wait) => {
++    expect(piLimitReset(error, FAILED_AT)).toBe(FAILED_AT + wait);
++  });
++
++  it.each([
++    "Codex error: The usage limit has been reached",
++    "Incomplete Claude Code upstream response (status 429, capture incomplete, upstream said: This request would exceed your account's rate limit. Please try again later.)",
++    "Your requests to gpt-6-sol for gpt-6-sol in germanywestcentral have exceeded token rate limit.",
++    "429 quota exceeded\n",
++    "The usage limit has been reached. Your limit resets at 2026-12-23T00:00:00.000Z.",
++  ])("knows a limit without a usable time: %s", (error) => {
++    expect(piLimitReset(error, FAILED_AT)).toBeNull();
++  });
++
++  it.each([
++    "Incomplete Claude Code upstream response (status 429, capture incomplete, upstream said: Usage credits are required for this model.)",
++    '429: {"message":"upstream rate limited (retry after 9h59m52.760613237s): freebucks balance insufficient for model (spendable 0 < price 5)"}',
++    "API Error: 400 Third-party apps now draw from your extra usage, not your plan limits.",
++    '403 {"type":"error","error":{"type":"permission_error","message":"MODEL_NOT_IN_PLAN: Claude Sonnet 4.6 available in Pro and above plans or extra on demand usage"}}',
++    '429: {"message":"Upstream model provider is temporarily unavailable. Please try again in a moment.","type":"rate_limit_error"}',
++    "Codex error: Our servers are currently overloaded. Please try again later.",
++    "This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy.",
++    "Nothing to compact (session too small)",
++  ])("leaves out what waiting does not fix: %s", (error) => {
++    expect(piLimitReset(error, FAILED_AT)).toBeUndefined();
++  });
++});
++
++describe("piLimitFailure", () => {
++  it("names the run and the source", () => {
++    expect(piLimitFailure(limitedThread())).toEqual({
++      runId: "run-1",
++      failedAtMs: FAILED_AT,
++      resetMs: null,
++      source: "claude-code",
++    });
++  });
++
++  it.each([
++    ["a subagent", { lineage: { relationshipToParent: "subagent" } }],
++    ["a settled thread", { settledOverride: "settled" }],
++    ["an archived thread", { archivedAt: "2026-12-24T06:00:00.000Z" }],
++    ["a thread that asks something", { hasPendingUserInput: true }],
++    ["a provider picked since", { modelSelection: { instanceId: "codex", model: "gpt" } }],
++    ["a thread at work again", { latestRun: { runId: "run-2", status: "running" } }],
++  ])("skips %s", (_name, overrides) => {
++    expect(piLimitFailure(limitedThread(overrides))).toBeNull();
++  });
++});
++
++describe("linkedLimitReset", () => {
++  const after = "2026-12-24T05:13:00.000Z";
++  const session = { usedPercent: 100, resetsAt: "2026-12-24T08:00:00.000Z" };
++
++  it("waits for every full window", () => {
++    const weekly = { usedPercent: 100, resetsAt: "2026-12-26T08:00:00.000Z" };
++    expect(linkedLimitReset([session, weekly], after, FAILED_AT)).toBe(Date.parse(weekly.resetsAt));
++  });
++
++  it.each([
++    ["a reading from before the failure", [session], "2026-12-24T05:11:00.000Z"],
++    ["no full window", [{ ...session, usedPercent: 97 }], after],
++    ["a full window without a time", [session, { usedPercent: 100 }], after],
++    ["a window for some models", [{ ...session, modelIds: ["claude-fable"] }], after],
++  ])("does not guess from %s", (_name, windows, checkedAt) => {
++    expect(linkedLimitReset(windows, checkedAt, FAILED_AT)).toBeNull();
++  });
++});
++
++describe("shouldAutoContinue", () => {
++  const thread = limitedThread();
++  const failure = piLimitFailure(thread)!;
++  const base = { thread, failure, resetMs: FAILED_AT + 2 * HOUR, tasks: [], nowMs: FAILED_AT };
++
++  it("continues once per failure", () => {
++    expect(shouldAutoContinue(base)).toBe(true);
++    expect(shouldAutoContinue({ ...base, tasks: [task()] })).toBe(false);
++  });
++
++  it("stays cancelled", () => {
++    expect(shouldAutoContinue({ ...base, tasks: [task({ enabled: false })] })).toBe(false);
++  });
++
++  it("leaves old failures and past resets to the user", () => {
++    expect(shouldAutoContinue({ ...base, nowMs: base.resetMs + 1 })).toBe(false);
++    const nowMs = FAILED_AT + 25 * HOUR;
++    expect(shouldAutoContinue({ ...base, resetMs: nowMs + HOUR, nowMs })).toBe(false);
++  });
++
++  it("does not loop when continuing ran into the limit at once", () => {
++    const earlier = (lastRunAt: string) =>
++      task({ id: "scheduled-task:facelift-pi-limit:run-0", lastRunAt, lastRunStatus: "failed" });
++    expect(
++      shouldAutoContinue({
++        ...base,
++        resetMs: FAILED_AT + 5 * MINUTE,
++        tasks: [earlier("2026-12-24T05:11:00.000Z")],
++      }),
++    ).toBe(false);
++    // The next five-hour window is a new limit.
++    expect(shouldAutoContinue({ ...base, tasks: [earlier("2026-12-24T05:11:00.000Z")] })).toBe(
++      true,
++    );
++  });
++});
++
++describe("tasks", () => {
++  const before = Date.parse("2026-12-24T08:00:00.000Z");
++
++  it("runs shortly after the reset, under one id per failure", () => {
++    const input = continueTaskInput(limitedThread(), "run-1", FAILED_AT + HOUR);
++    expect(input).toMatchObject({
++      commandId: "facelift-pi-limit:run-1",
++      threadId: "thread-1",
++      threadMode: "continue",
++      schedule: { type: "once", runAt: "2026-12-24T06:13:30.000Z" },
++    });
++  });
++
++  it("keeps a task that still applies", () => {
++    expect(staleTaskAction(task(), limitedThread(), before)).toBeNull();
++    expect(continuesAtMs(task())).toBe(Date.parse("2026-12-24T09:00:00.000Z"));
++    expect(continuesAtMs(task({ enabled: false }))).toBeNull();
++  });
++
++  it("deletes it when the user went on without it", () => {
++    const moved = limitedThread({ latestRun: { runId: "run-2", status: "running" } });
++    expect(staleTaskAction(task(), moved, before)).toBe("delete");
++    // At its time the server may be starting it.
++    expect(staleTaskAction(task(), moved, Date.parse("2026-12-24T09:00:00.000Z"))).toBeNull();
++  });
++
++  it("pauses it when the thread is settled or on another model", () => {
++    expect(staleTaskAction(task(), limitedThread({ settledOverride: "settled" }), before)).toBe(
++      "pause",
++    );
++    const model = { instanceId: "pi", model: "openai-codex/gpt-6" };
++    expect(staleTaskAction(task(), limitedThread({ modelSelection: model }), before)).toBe("pause");
++  });
++
++  it("never touches the user's own tasks", () => {
++    const moved = limitedThread({ latestRun: { runId: "run-2", status: "running" } });
++    expect(staleTaskAction(task({ id: "scheduled-task:abc" }), moved, before)).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/piLimitRecovery.logic.ts b/apps/web/src/components/chat/piLimitRecovery.logic.ts
+new file mode 100644
+index 00000000..68e5d47a
+--- /dev/null
++++ b/apps/web/src/components/chat/piLimitRecovery.logic.ts
+@@ -0,0 +1,234 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
++import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
++import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
++
++const MINUTE_MS = 60_000;
++const HOUR_MS = 60 * MINUTE_MS;
++/** Errors round the time ("~59 min"), and a provider may open the window a little late. */
++const RESET_MARGIN_MS = 90_000;
++/** No plan has a window longer than a month. Anything later was not a reset time. */
++const LONGEST_WINDOW_MS = 32 * 24 * HOUR_MS;
++/** A thread that failed longer ago was probably left alone on purpose. */
++const RECENT_MS = 24 * HOUR_MS;
++/** How long after a failure the linked limits may still explain it. */
++const LINKED_LIMITS_MS = HOUR_MS;
++
++export const PI_CONTINUE_PROMPT = "Continue where you left off.";
++const COMMAND_PREFIX = "facelift-pi-limit:";
++/** The server derives a task's id from the command that creates it. */
++const TASK_PREFIX = `scheduled-task:${COMMAND_PREFIX}`;
++
++/** Waiting does not fix these, even when they come with a 429. */
++const NEEDS_PAYMENT =
++  /billing|usage credits|extra usage|balance|insufficient|payment|upgrade required|not[_ ]in[_ ]plan|permission_error/iu;
++const LIMIT =
++  /usage limit|exceed\w* your account's rate limit|token rate limit|quota (?:exceeded|reached)|limit (?:has been )?reached|limit resets at|hit your [^.]*\blimit\b/iu;
++
++/** When the limit in a Pi error resets, null when the error does not say, undefined when it is no plan limit. */
++export function piLimitReset(error: string, failedAtMs: number): number | null | undefined {
++  if (NEEDS_PAYMENT.test(error) || !LIMIT.test(error)) return undefined;
++  const at = /resets? at (\d{4}-\d\d-\d\d[T ]\d\d:\d\d[\d:.]* ?(?:Z|[+-]\d\d:\d\d))/iu
++    .exec(error)?.[1]
++    // "2026-12-25 23:00 +08:00", as people read it, is not a format every browser parses.
++    ?.replace(" ", "T")
++    .replace(" ", "");
++  const wait =
++    /(?:try again in|wait|retry after) ~?((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])\s*)+)/iu.exec(
++      error,
++    )?.[1];
++  const resetMs =
++    at !== undefined ? Date.parse(at) : wait !== undefined ? failedAtMs + durationMs(wait) : NaN;
++  return resetMs > failedAtMs && resetMs - failedAtMs < LONGEST_WINDOW_MS ? resetMs : null;
++}
++
++function durationMs(text: string): number {
++  const units: Record<string, number> = { d: 24 * HOUR_MS, h: HOUR_MS, m: MINUTE_MS, s: 1000 };
++  let total = 0;
++  for (const [, amount, unit] of text.matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/giu)) {
++    total += Number(amount) * units[unit!.toLowerCase()]!;
++  }
++  return total;
++}
++
++export interface PiLimitFailure {
++  readonly runId: string;
++  readonly failedAtMs: number;
++  /** From the error itself. */
++  readonly resetMs: number | null;
++  /** Pi's name for where the model comes from. */
++  readonly source: string;
++}
++
++type LimitThread = Pick<
++  EnvironmentThreadShell,
++  | "id"
++  | "archivedAt"
++  | "hasPendingApprovals"
++  | "hasPendingUserInput"
++  | "latestRun"
++  | "lineage"
++  | "modelSelection"
++  | "runtime"
++  | "settledOverride"
++>;
++
++/** The plan limit that stopped a Pi thread, or null when the thread did not stop on one. */
++export function piLimitFailure(thread: LimitThread): PiLimitFailure | null {
++  const { latestRun, runtime, modelSelection } = thread;
++  if (runtime?.status !== "failed" || latestRun?.status !== "failed" || !runtime.lastError) {
++    return null;
++  }
++  // T3 Code recovers the limits it recognizes.
++  if (runtime.lastErrorClass === "usage_limit") return null;
++  // The parent hears about a subagent's failure and decides what to do.
++  if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.workflowStep)
++    return null;
++  if (runtime.providerInstanceId !== modelSelection.instanceId) return null;
++  if (thread.archivedAt !== null || thread.settledOverride === "settled") return null;
++  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return null;
++  const failedAtMs = Date.parse(latestRun.completedAt ?? "");
++  if (!Number.isFinite(failedAtMs)) return null;
++  const resetMs = piLimitReset(runtime.lastError, failedAtMs);
++  if (resetMs === undefined) return null;
++  const slash = modelSelection.model.indexOf("/");
++  const source = slash < 0 ? "" : modelSelection.model.slice(0, slash);
++  return { runId: latestRun.runId, failedAtMs, resetMs, source };
++}
++
++export const isRecentFailure = (failure: PiLimitFailure, nowMs: number) =>
++  nowMs - failure.failedAtMs < RECENT_MS;
++
++/** Whether the provider linked to the Pi source should be read to learn the reset time. */
++export const needsLinkedLimits = (failure: PiLimitFailure, nowMs: number) =>
++  failure.resetMs === null && nowMs - failure.failedAtMs < LINKED_LIMITS_MS;
++
++type UsageWindow = Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt" | "modelIds">;
++
++/**
++ * When the linked provider's full windows have all reset. Null when none is full, one does not say
++ * when it resets, or the reading is from before the failure.
++ */
++export function linkedLimitReset(
++  windows: ReadonlyArray<UsageWindow>,
++  checkedAt: string | undefined,
++  failedAtMs: number,
++): number | null {
++  if (checkedAt === undefined || !(Date.parse(checkedAt) >= failedAtMs)) return null;
++  // A window for some models only may not be the one that stopped this thread.
++  const full = windows.filter((window) => !window.modelIds && window.usedPercent >= 100);
++  if (full.length === 0) return null;
++  const latest = Math.max(...full.map((window) => Date.parse(window.resetsAt ?? "")));
++  return latest > failedAtMs ? latest : null;
++}
++
++type LimitTask = Pick<
++  ScheduledTask,
++  | "enabled"
++  | "id"
++  | "lastRunAt"
++  | "lastRunInProgress"
++  | "lastRunQueued"
++  | "lastRunStatus"
++  | "modelSelection"
++  | "schedule"
++  | "threadId"
++>;
++
++const isPiLimitTask = (task: LimitTask) => task.id.startsWith(TASK_PREFIX);
++
++export function piLimitTask<Task extends LimitTask>(
++  tasks: ReadonlyArray<Task>,
++  runId: string,
++): Task | undefined {
++  return tasks.find((task) => task.id === `${TASK_PREFIX}${runId}`);
++}
++
++const taskRunsAtMs = (task: LimitTask) =>
++  task.schedule.type === "once" ? Date.parse(task.schedule.runAt) : NaN;
++
++/** When the thread continues by itself, or null when it does not. */
++export function continuesAtMs(task: LimitTask | undefined): number | null {
++  if (!task?.enabled || task.lastRunAt !== null) return null;
++  const at = taskRunsAtMs(task);
++  return Number.isFinite(at) ? at : null;
++}
++
++/**
++ * Whether to schedule the continuation without asking. A task for the same failure means it was
++ * already scheduled, or the user cancelled it.
++ */
++export function shouldAutoContinue(input: {
++  readonly thread: Pick<LimitThread, "id">;
++  readonly failure: PiLimitFailure;
++  readonly resetMs: number | null;
++  readonly tasks: ReadonlyArray<LimitTask>;
++  readonly nowMs: number;
++}): boolean {
++  const { failure, resetMs, tasks, nowMs } = input;
++  if (resetMs === null || resetMs <= nowMs || !isRecentFailure(failure, nowMs)) return false;
++  if (piLimitTask(tasks, failure.runId) !== undefined) return false;
++  // Stopped again soon after continuing: that reset did not help, so do not go round in circles.
++  return !tasks.some(
++    (task) =>
++      isPiLimitTask(task) &&
++      task.threadId === input.thread.id &&
++      task.lastRunAt !== null &&
++      resetMs - Date.parse(task.lastRunAt) < HOUR_MS,
++  );
++}
++
++/** One task per failure, so several windows that schedule it write the same one. */
++export function continueTaskInput(
++  thread: Pick<
++    EnvironmentThreadShell,
++    "id" | "projectId" | "modelSelection" | "runtimeMode" | "interactionMode"
++  >,
++  runId: string,
++  resetMs: number,
++): ScheduledTaskUpsertInput {
++  return {
++    commandId: CommandId.make(`${COMMAND_PREFIX}${runId}`),
++    // oxlint-disable-next-line t3code/no-untranslated-copy -- A personal patch, in English only.
++    title: "Continue after usage limit",
++    prompt: PI_CONTINUE_PROMPT,
++    enabled: true,
++    schedule: { type: "once", runAt: new Date(resetMs + RESET_MARGIN_MS).toISOString() },
++    projectId: ProjectId.make(thread.projectId),
++    threadId: thread.id,
++    threadMode: "continue",
++    workspaceStrategy: { type: "root" },
++    modelSelection: thread.modelSelection,
++    runtimeMode: thread.runtimeMode,
++    interactionMode: thread.interactionMode,
++    creationSource: "web",
++  };
++}
++
++/**
++ * What to do with a task this patch made: delete it once it has nothing left to do, or pause it
++ * when the thread changed so that continuing is no longer what the user expects.
++ */
++export function staleTaskAction(
++  task: LimitTask,
++  thread: LimitThread | undefined,
++  nowMs: number,
++): "delete" | "pause" | null {
++  if (!isPiLimitTask(task) || thread === undefined) return null;
++  if (task.lastRunAt === null) {
++    // It may be starting right now, before this window hears of it.
++    if (task.enabled && taskRunsAtMs(task) <= nowMs) return null;
++    if (thread.latestRun?.runId !== task.id.slice(TASK_PREFIX.length)) return "delete";
++    if (!task.enabled) return null;
++    const changed =
++      thread.archivedAt !== null ||
++      thread.settledOverride === "settled" ||
++      thread.modelSelection.instanceId !== task.modelSelection.instanceId ||
++      thread.modelSelection.model !== task.modelSelection.model;
++    return changed ? "pause" : null;
++  }
++  // The server still follows the run it started.
++  if (task.lastRunStatus === "running" || task.lastRunInProgress || task.lastRunQueued) return null;
++  // Kept while the thread is stopped, to tell that continuing did not help.
++  return thread.runtime?.status === "failed" ? null : "delete";
++}
+diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
+index ba416ab7..7680b2b2 100644
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -1,3 +1,4 @@
++import { PiLimitCoordinator } from "../components/chat/PiLimitRecovery";
+ import { useBroadcastMode } from "~/hooks/useBroadcastMode";
+ import { reportClientError } from "~/lib/clientErrorReporting";
+ import type { ServerLifecycleWelcomePayload } from "@t3tools/contracts/server";
+@@ -221,6 +222,7 @@ function RootRouteBranch() {
+       <GuestShareDialogHost />
+       <ThreadHandoffDialogHost />
+       <ThreadWorkspaceDialogHost />
++      <PiLimitCoordinator />
+       <ProjectCloneToastCoordinator />
+       <ConnectDeviceApprovalCoordinator />
+       {isElectron ? <DesktopHostRequestNotice /> : null}

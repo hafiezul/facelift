@@ -22,11 +22,15 @@ These are mock windows, not real screenshots, and don't show the frontend patche
 
 ## What the frontend adds
 
-All of it is in the thread details card:
+In the thread details card:
 
 - **Token breakdown:** cached input (with its share of all input), new input and output under **Context**. Click **Context** to hide or show these rows.
 - **Prompt cache countdown:** how long until the provider drops its cache. Works for Claude, and for Claude models on Pi when the provider reports a cache lifetime.
 - **Usage limits on Pi threads:** your subscription's limits, taken from the matching provider in T3 Code.
+
+Above the message box:
+
+- **Auto-continue on Pi threads:** when a usage limit stops a thread, it continues by itself after the reset. If the reset time isn't known, one click continues every thread that hit the same limit.
 
 The [frontend guide](./frontend) has the details and limitations of each.
 
