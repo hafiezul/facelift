@@ -1,0 +1,3471 @@
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index a27a0ea4..3b247ef5 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -64,6 +64,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+     case "files":
+     case "pull-requests":
+     case "subagents":
++    case "docker":
+       return surface.id === surface.kind;
+     case "preview":
+       return surface.resourceId === null || typeof surface.resourceId === "string";
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 85d27c2f..f3788c60 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2890,6 +2890,7 @@ export default function ChatView(props: ChatViewProps) {
+     activateRightPanelSurfaceStable,
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
++    addDockerSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+@@ -4975,6 +4976,7 @@ export default function ChatView(props: ChatViewProps) {
+           onAddPullRequest={addPullRequestSurfaceStable}
+           onAddPullRequests={addPullRequestsSurfaceStable}
+           onAddDevice={addDeviceSurfaceStable}
++          onAddDocker={addDockerSurfaceStable}
+           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+           browserAvailable={canOperatePreview && browserAvailable}
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 0933370c..0b27a644 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -42,6 +42,7 @@ import { CSS } from "@dnd-kit/utilities";
+ import {
+   Bot,
+   CircleDotIcon,
++  ContainerIcon,
+   Smartphone,
+   ChevronDown,
+   ChevronLeft,
+@@ -179,6 +180,8 @@ export interface RightPanelTabsProps {
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  /** Absent where Docker is not offered (e.g. non-thread pages). */
++  onAddDocker?: (() => void) | undefined;
+   /** Absent where subagents are not offered (e.g. non-thread pages). */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -374,6 +377,8 @@ function RightPanelEmptyState(props: {
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  /** Absent where Docker is not offered (e.g. non-thread pages). */
++  onAddDocker?: (() => void) | undefined;
+   /** Absent where subagents are not offered. */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -453,6 +458,19 @@ function RightPanelEmptyState(props: {
+       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
+       onClick: props.onAddDevice,
+     },
++    ...(props.onAddDocker
++      ? [
++          {
++            label: msg("Docker"),
++            description: msg("See and control containers on this machine."),
++            icon: ContainerIcon,
++            shortcut: "K",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
++            onClick: props.onAddDocker,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -683,6 +701,8 @@ function surfaceTitle(
+     case "issue":
+       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
+       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
++    case "docker":
++      return resolve(msg("Docker"));
+     case "device":
+       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
+     case "thread":
+@@ -805,6 +825,8 @@ function SurfaceIcon({
+       return <MessagesSquare className="size-3 shrink-0" />;
+     case "workflow-run":
+       return <WorkflowIcon className="size-3 shrink-0" />;
++    case "docker":
++      return <ContainerIcon className="size-3 shrink-0" />;
+     case "device":
+       return surface.target?.platform === "ios" ? (
+         <AppleIcon className="size-3 shrink-0" />
+@@ -1426,6 +1448,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
+       onClick: props.onAddDevice,
+     },
++    ...(props.onAddDocker
++      ? [
++          {
++            label: msg("Docker"),
++            icon: ContainerIcon,
++            shortcut: "K",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
++            onClick: props.onAddDocker,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -1996,6 +2030,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+             onAddPullRequest={props.onAddPullRequest}
+             onAddPullRequests={props.onAddPullRequests}
+             onAddDevice={props.onAddDevice}
++            onAddDocker={props.onAddDocker}
+             onAddSubagents={props.onAddSubagents}
+             onAddSideChat={props.onAddSideChat}
+             browserAvailable={props.browserAvailable}
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index 5579c782..02c4fba7 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -45,6 +45,9 @@ const PreviewPanel = lazyPanel(async () => ({
+   default: (await import("../preview/PreviewPanel")).PreviewPanel,
+ }));
+ const DiffPanel = lazyPanel(() => import("../DiffPanel"));
++const DockerPanel = lazyPanel(async () => ({
++  default: (await import("../docker/DockerPanel")).DockerPanel,
++}));
+ const DevicePanel = lazyPanel(async () => ({
+   default: (await import("../device/DevicePanel")).DevicePanel,
+ }));
+@@ -409,6 +412,17 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+       );
+     case "subagents":
+       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
++    case "docker":
++      return (
++        <Suspense fallback={null}>
++          <DockerPanel
++            key={scopedThreadKey(threadRef)}
++            threadRef={threadRef}
++            workspaceRoot={props.files.workspaceRoot}
++            visible={visible}
++          />
++        </Suspense>
++      );
+     case "thread":
+       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
+       return (
+diff --git a/apps/web/src/components/chat/useRightPanelActions.ts b/apps/web/src/components/chat/useRightPanelActions.ts
+index 7f0bce5a..51e43c98 100644
+--- a/apps/web/src/components/chat/useRightPanelActions.ts
++++ b/apps/web/src/components/chat/useRightPanelActions.ts
+@@ -186,6 +186,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     useRightPanelStore.getState().open(activeThreadRef, "subagents");
+   };
+   const addSubagentsSurfaceStable = useStableCallback(addSubagentsSurface);
++  const addDockerSurface = () => {
++    if (!activeThreadRef || !activeProject) return;
++    useRightPanelStore.getState().open(activeThreadRef, "docker");
++  };
++  const addDockerSurfaceStable = useStableCallback(addDockerSurface);
+   const addDeviceSurface = () => {
+     if (!activeThreadRef) return;
+     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
+@@ -371,6 +376,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     activateRightPanelSurfaceStable,
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
++    addDockerSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+diff --git a/apps/web/src/components/docker/DockerComposeDialog.tsx b/apps/web/src/components/docker/DockerComposeDialog.tsx
+new file mode 100644
+index 00000000..6df9859d
+--- /dev/null
++++ b/apps/web/src/components/docker/DockerComposeDialog.tsx
+@@ -0,0 +1,244 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import * as Schema from "effect/Schema";
++import { msg, T, useGT, useMessages } from "gt-react";
++import { CircleAlertIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
++import { useEffect, useEffectEvent, useState } from "react";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useThreadShell } from "../../state/entities";
++import { Alert, AlertDescription } from "../ui/alert";
++import { Button } from "../ui/button";
++import { Checkbox } from "../ui/checkbox";
++import {
++  Dialog,
++  DialogClose,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogPanel,
++  DialogPopup,
++  DialogTitle,
++} from "../ui/dialog";
++import { Spinner } from "../ui/spinner";
++import {
++  checkComposeScript,
++  type ComposeCheck,
++  composeConflicts,
++  composeUpCommand,
++  defaultComposeFiles,
++  FIND_COMPOSE_SCRIPT,
++  parseComposeCheck,
++  parseComposeFiles,
++} from "./dockerCompose";
++import type { DockerContainer } from "./dockerContainers";
++import { createDockerShell } from "./dockerShell";
++import { useDockerTerminal } from "./useDocker";
++
++const RememberedFiles = Schema.NullOr(Schema.Array(Schema.String));
++
++type CheckState = { readonly key: string } & (
++  | { readonly check: ComposeCheck }
++  | { readonly error: string }
++);
++
++/** Creates and starts containers from Compose files the user picks. Mount it to open it. */
++export function DockerComposeDialog(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly root: string;
++  readonly containers: ReadonlyArray<DockerContainer>;
++  readonly workspaceContainers: ReadonlyArray<DockerContainer>;
++  readonly onRun: (command: string) => void;
++  readonly onClose: () => void;
++}) {
++  const { threadRef, root } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  const projectId = useThreadShell(threadRef)?.projectId ?? root;
++  const [remembered, setRemembered] = useLocalStorage(
++    `facelift:compose-files:${threadRef.environmentId}:${projectId}`,
++    null,
++    RememberedFiles,
++  );
++  const [files, setFiles] = useState<ReadonlyArray<string> | null>(null);
++  const [findError, setFindError] = useState<string | null>(null);
++  const [picked, setPicked] = useState<ReadonlyArray<string> | null>(null);
++  const [rebuild, setRebuild] = useState(false);
++  const [checked, setChecked] = useState<CheckState | null>(null);
++
++  const selected =
++    picked ??
++    defaultComposeFiles({
++      files: files ?? [],
++      root,
++      workspaceContainers: props.workspaceContainers,
++      remembered,
++    });
++  const key = JSON.stringify(selected);
++
++  const run = useEffectEvent(async (script: string) => {
++    const shell = createDockerShell(terminal, {
++      FACELIFT_DOCKER_ROOT: root,
++      FACELIFT_DOCKER_SCRIPT: script,
++    });
++    const result = await shell.run('eval "$FACELIFT_DOCKER_SCRIPT"');
++    shell.dispose();
++    return result.ok
++      ? result
++      : { ...result, reason: result.reason ?? m(msg("The terminal did not answer.")) };
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reads the folder on the server once, when the dialog opens.
++  useEffect(() => {
++    let stopped = false;
++    void run(FIND_COMPOSE_SCRIPT).then((result) => {
++      if (stopped) return;
++      if (result.ok) setFiles(parseComposeFiles(result.output));
++      else setFindError(result.reason);
++    });
++    return () => {
++      stopped = true;
++    };
++  }, []);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks Compose on the server what the picked files add up to.
++  useEffect(() => {
++    const chosen = JSON.parse(key) as ReadonlyArray<string>;
++    if (chosen.length === 0) return;
++    let stopped = false;
++    void run(checkComposeScript(chosen)).then((result) => {
++      if (stopped) return;
++      if (!result.ok) setChecked({ key, error: result.reason });
++      else if (result.exitCode !== 0) setChecked({ key, error: result.output });
++      else setChecked({ key, check: parseComposeCheck(result.output) });
++    });
++    return () => {
++      stopped = true;
++    };
++  }, [key]);
++
++  const current = checked?.key === key ? checked : null;
++  const conflicts =
++    current && "check" in current ? composeConflicts(current.check, props.containers, root) : null;
++  const command = composeUpCommand(selected, rebuild);
++  const toggle = (file: string) =>
++    setPicked(
++      selected.includes(file) ? selected.filter((other) => other !== file) : [...selected, file],
++    );
++
++  return (
++    <Dialog
++      open
++      onOpenChange={(open) => {
++        if (!open) props.onClose();
++      }}
++    >
++      <DialogPopup className="sm:max-w-md">
++        <DialogHeader>
++          <DialogTitle>
++            <T>Compose up</T>
++          </DialogTitle>
++          <DialogDescription>
++            <T>
++              Creates and starts the containers in these files. Later files override earlier ones.
++            </T>
++          </DialogDescription>
++        </DialogHeader>
++        <DialogPanel>
++          <div className="flex flex-col gap-4">
++            {findError !== null ? (
++              <Alert variant="error">
++                <CircleAlertIcon />
++                <AlertDescription>{findError}</AlertDescription>
++              </Alert>
++            ) : files === null ? (
++              <div role="status" className="flex justify-center py-6">
++                <Spinner size="sm" aria-label={gt`Looking for Compose files`} />
++              </div>
++            ) : files.length === 0 ? (
++              <p className="text-sm text-muted-foreground">
++                <T>No Compose files in this workspace.</T>
++              </p>
++            ) : (
++              <>
++                <ul aria-label={gt`Compose files`} className="-mx-2 flex flex-col">
++                  {files.map((file) => {
++                    const position = selected.indexOf(file);
++                    return (
++                      <li key={file}>
++                        <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-accent/50">
++                          <Checkbox checked={position >= 0} onCheckedChange={() => toggle(file)} />
++                          <span dir="ltr" className="min-w-0 flex-1 truncate">
++                            {file}
++                          </span>
++                          {selected.length > 1 && position >= 0 ? (
++                            <span className="text-2xs text-muted-foreground tabular-nums">
++                              {position + 1}
++                            </span>
++                          ) : null}
++                        </label>
++                      </li>
++                    );
++                  })}
++                </ul>
++                <label className="flex cursor-pointer items-center gap-2 text-sm">
++                  <Checkbox checked={rebuild} onCheckedChange={(next) => setRebuild(next)} />
++                  <T>Rebuild images first</T>
++                </label>
++                {current && "error" in current ? (
++                  <Alert variant="error">
++                    <CircleAlertIcon />
++                    <AlertDescription>
++                      <span className="wrap-anywhere">{current.error}</span>
++                    </AlertDescription>
++                  </Alert>
++                ) : null}
++                {conflicts?.takesOver ? (
++                  <Alert variant="warning">
++                    <TriangleAlertIcon />
++                    <AlertDescription>
++                      {gt`This stack already exists, started from ${{ folder: conflicts.takesOver }}. Starting it here replaces those containers.`}
++                    </AlertDescription>
++                  </Alert>
++                ) : null}
++                {conflicts && conflicts.ports.length > 0 ? (
++                  <Alert variant="warning">
++                    <TriangleAlertIcon />
++                    <AlertDescription>
++                      {conflicts.ports.map(({ port, usedBy }) => (
++                        <span key={port} className="block">
++                          {gt`Port ${{ port: String(port) }} is in use by ${{ container: usedBy }}.`}
++                        </span>
++                      ))}
++                    </AlertDescription>
++                  </Alert>
++                ) : null}
++                {selected.length > 0 ? (
++                  <code className="rounded-md bg-muted/50 px-2 py-1.5 text-xs wrap-anywhere text-muted-foreground">
++                    {command}
++                  </code>
++                ) : null}
++              </>
++            )}
++          </div>
++        </DialogPanel>
++        <DialogFooter>
++          <DialogClose render={<Button variant="outline" />}>
++            <T>Cancel</T>
++          </DialogClose>
++          <Button
++            disabled={selected.length === 0 || current === null || "error" in current}
++            onClick={() => {
++              setRemembered(selected);
++              props.onClose();
++              props.onRun(command);
++            }}
++          >
++            <PlayIcon />
++            <T>Compose up</T>
++          </Button>
++        </DialogFooter>
++      </DialogPopup>
++    </Dialog>
++  );
++}
+diff --git a/apps/web/src/components/docker/DockerContainerList.tsx b/apps/web/src/components/docker/DockerContainerList.tsx
+new file mode 100644
+index 00000000..b25926bd
+--- /dev/null
++++ b/apps/web/src/components/docker/DockerContainerList.tsx
+@@ -0,0 +1,500 @@
++import { msg, part, plural, T, useGT, useMessages } from "gt-react";
++import {
++  ChevronDownIcon,
++  CircleIcon,
++  CirclePauseIcon,
++  CopyIcon,
++  ExternalLinkIcon,
++  PlayIcon,
++  RotateCwIcon,
++  ScrollTextIcon,
++  SquareIcon,
++  SquareTerminalIcon,
++  Trash2Icon,
++  TriangleAlertIcon,
++} from "lucide-react";
++import { useState } from "react";
++
++import { requestConfirmDialog } from "../../confirmDialog";
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import { cn } from "../../lib/utils";
++import { Button, InlineButton } from "../ui/button";
++import { MenuItem, MenuSeparator } from "../ui/menu";
++import { ScrollArea } from "../ui/scroll-area";
++import { Spinner } from "../ui/spinner";
++import {
++  type ContainerState,
++  containerState,
++  containerTitle,
++  type DockerAction,
++  type DockerContainer,
++  type DockerStack,
++  hasFailed,
++  hasGeneratedName,
++  hasStartable,
++  isRunning,
++  logsCommand,
++  opensInBrowser,
++  type PendingAction,
++  shellCommand,
++  shortFolder,
++  stackThread,
++  startErrorReason,
++} from "./dockerContainers";
++import {
++  DockerFooter,
++  DockerRow,
++  GROUP_LABEL_CLASS,
++  NEXT_GROUP_CLASS,
++  PanelMessage,
++  RowActionButton,
++} from "./DockerRows";
++import type { useDocker } from "./useDocker";
++
++const STATE_LABELS: Record<Exclude<ContainerState, "exited">, string> = {
++  starting: msg("Starting"),
++  healthy: msg("Healthy"),
++  unhealthy: msg("Unhealthy"),
++  running: msg("Running"),
++  restarting: msg("Restarting"),
++  paused: msg("Paused"),
++  created: msg("Not started"),
++  stopped: msg("Stopped"),
++  "out-of-memory": msg("Ran out of memory"),
++  "start-failed": msg("Failed to start"),
++};
++
++const PENDING_LABELS: Record<PendingAction, string> = {
++  start: msg("Starting…"),
++  stop: msg("Stopping…"),
++  restart: msg("Restarting…"),
++  unpause: msg("Resuming…"),
++  delete: msg("Deleting…"),
++};
++
++const QUIET_STATES: ReadonlySet<ContainerState> = new Set([
++  "running",
++  "healthy",
++  "stopped",
++  "created",
++]);
++
++/** The shape says the state too, for anyone who can't tell the colors apart. */
++function StateIcon({ container, busy }: { container: DockerContainer; busy: boolean }) {
++  const state = containerState(container);
++  if (busy || state === "restarting" || state === "starting") return <Spinner size="xs" />;
++  if (hasFailed(container)) {
++    return <TriangleAlertIcon aria-hidden className="size-3.5 text-destructive" />;
++  }
++  if (state === "unhealthy") {
++    return <TriangleAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />;
++  }
++  if (state === "paused") {
++    return <CirclePauseIcon aria-hidden className="size-3.5 text-muted-foreground" />;
++  }
++  return (
++    <CircleIcon
++      aria-hidden
++      className={cn(
++        "size-2.5",
++        isRunning(container) ? "fill-current text-success" : "text-muted-foreground",
++      )}
++    />
++  );
++}
++
++type DockerActions = Pick<
++  ReturnType<typeof useDocker>,
++  "pending" | "runAction" | "runStackAction" | "deleteContainers" | "openInTerminal"
++>;
++
++function ContainerRow(props: {
++  readonly container: DockerContainer;
++  readonly stack: DockerStack;
++  readonly docker: DockerActions;
++  readonly onOpenPort: (port: number) => void;
++}) {
++  const { container, docker } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const { copyToClipboard } = useCopyToClipboard();
++  const title = containerTitle(container, props.stack);
++  const state = containerState(container);
++  const pending = docker.pending.get(container.id);
++  const busy = pending !== undefined || docker.pending.has(props.stack.key);
++  const running = isRunning(container);
++  const action: DockerAction = state === "paused" ? "unpause" : running ? "stop" : "start";
++  const actionLabel = {
++    start: gt({ context: "verb, starts a container" })`Start`,
++    stop: gt({ context: "verb, stops a container" })`Stop`,
++    unpause: gt({ context: "verb, resumes a paused container" })`Resume`,
++    restart: "",
++  }[action];
++  const webPorts = running ? container.ports.filter(opensInBrowser) : [];
++  const otherPorts = running ? container.ports.filter((port) => !opensInBrowser(port)) : [];
++  const [firstPort, ...morePorts] = webPorts;
++  const showLogs = () => docker.openInTerminal(logsCommand(container.name));
++  const status = pending
++    ? m(PENDING_LABELS[pending])
++    : state === "exited"
++      ? gt`Exited with code ${{ code: container.exitCode }}`
++      : m(STATE_LABELS[state]);
++  const startError = state === "start-failed" && !pending ? container.error : null;
++
++  const confirmDelete = async () => {
++    const message = [
++      gt`Delete container "${{ title }}"?`,
++      running
++        ? gt`It is stopped first. Its volumes and image are kept.`
++        : gt`Its volumes and image are kept.`,
++    ].join("\n");
++    if (await requestConfirmDialog(message, { variant: "destructive" })) {
++      docker.deleteContainers(container.id, [container], title);
++    }
++  };
++
++  return (
++    <li>
++      <DockerRow
++        depth={1}
++        icon={<StateIcon container={container} busy={pending !== undefined} />}
++        title={title}
++        label={gt`Show logs of ${{ title }}`}
++        description={[status, startError].filter(Boolean).join(". ")}
++        tooltip={startError}
++        onClick={showLogs}
++        beside={
++          running && container.ports.length > 0 ? (
++            <>
++              {firstPort ? (
++                <InlineButton
++                  aria-label={gt`Open port ${{ port: String(firstPort.host) }} of ${{ title }}`}
++                  onClick={() => props.onOpenPort(firstPort.host)}
++                >
++                  :{firstPort.host}
++                </InlineButton>
++              ) : null}
++              {otherPorts.map((port) => (
++                <span key={port.host}>:{port.host}</span>
++              ))}
++            </>
++          ) : null
++        }
++        // The icon already says running or stopped; words are for what needs reading.
++        status={
++          pending || !QUIET_STATES.has(state) ? (
++            <span
++              className={cn("truncate", !pending && hasFailed(container) && "text-destructive")}
++            >
++              {startError === null ? status : startErrorReason(startError)}
++            </span>
++          ) : null
++        }
++        actions={
++          <RowActionButton
++            label={`${actionLabel} ${title}`}
++            tooltip={actionLabel}
++            disabled={busy}
++            onClick={() => docker.runAction(action, container, title)}
++          >
++            {action === "stop" ? (
++              <SquareIcon aria-hidden className="size-3 fill-current" />
++            ) : (
++              <PlayIcon aria-hidden className="size-3.5" />
++            )}
++          </RowActionButton>
++        }
++        menuLabel={gt`More actions for ${{ title }}`}
++        menu={
++          <>
++            <MenuItem onClick={showLogs}>
++              <ScrollTextIcon aria-hidden />
++              <T>Logs</T>
++            </MenuItem>
++            <MenuItem
++              disabled={!running || state === "paused"}
++              onClick={() => docker.openInTerminal(shellCommand(container.name))}
++            >
++              <SquareTerminalIcon aria-hidden />
++              <T>Open shell</T>
++            </MenuItem>
++            {morePorts.map(({ host }) => (
++              <MenuItem key={host} onClick={() => props.onOpenPort(host)}>
++                <ExternalLinkIcon aria-hidden />
++                {gt`Open port ${{ port: String(host) }}`}
++              </MenuItem>
++            ))}
++            <MenuItem onClick={() => copyToClipboard(container.name, undefined)}>
++              <CopyIcon aria-hidden />
++              <T>Copy name</T>
++            </MenuItem>
++            <MenuSeparator />
++            <MenuItem
++              disabled={!running || busy}
++              onClick={() => docker.runAction("restart", container, title)}
++            >
++              <RotateCwIcon aria-hidden />
++              <T>Restart</T>
++            </MenuItem>
++            <MenuItem variant="destructive" disabled={busy} onClick={() => void confirmDelete()}>
++              <Trash2Icon aria-hidden />
++              <T context="verb, removes something for good">Delete</T>
++            </MenuItem>
++          </>
++        }
++      />
++    </li>
++  );
++}
++
++function StackSection(props: {
++  readonly stack: DockerStack;
++  readonly threadTitle: string | null;
++  /** Not this workspace's: starts closed. */
++  readonly elsewhere?: boolean;
++  readonly docker: DockerActions;
++  readonly onOpenPort: (port: number) => void;
++}) {
++  const { stack, docker, threadTitle } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const [open, setOpen] = useState(!props.elsewhere);
++  const running = stack.containers.filter(isRunning).length;
++  const failed = stack.containers.filter(hasFailed).length;
++  const isCompose = stack.name !== "";
++  const startable = isCompose && hasStartable(stack);
++  const generated = hasGeneratedName(stack);
++  const title = !isCompose
++    ? gt`Not part of a stack`
++    : generated
++      ? (threadTitle ?? shortFolder(stack.folder))
++      : stack.name;
++  const origin =
++    !isCompose || generated || !props.elsewhere ? null : (threadTitle ?? shortFolder(stack.folder));
++  const pending = docker.pending.get(stack.key);
++  const busy = pending !== undefined || stack.containers.some(({ id }) => docker.pending.has(id));
++
++  const runningCount = gt`${plural({ count: running }, { one: part`${{ count: running }} container is running.`, other: part`${{ count: running }} containers are running.` })}`;
++  const confirmThen = async (action: "stop" | "restart") => {
++    const question =
++      action === "stop"
++        ? gt`Stop everything in "${{ title }}"?`
++        : gt`Restart everything in "${{ title }}"?`;
++    if (await requestConfirmDialog(`${question}\n${runningCount}`, { variant: "destructive" })) {
++      docker.runStackAction(action, stack, title);
++    }
++  };
++  const confirmDeleteAll = async () => {
++    const total = stack.containers.length;
++    const message = [
++      gt`Delete ${plural({ count: total }, { one: part`${{ count: total }} container`, other: part`all ${{ count: total }} containers` })} in "${{ title }}"?`,
++      [
++        running > 0 ? gt`Running ones are stopped first.` : null,
++        gt`Volumes, images and networks are kept.`,
++      ]
++        .filter((line) => line !== null)
++        .join(" "),
++    ].join("\n");
++    const confirmed = await requestConfirmDialog(message, {
++      variant: "destructive",
++      details: (
++        <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
++          {stack.containers.map((container) => (
++            <li key={container.id} dir="ltr" className="truncate">
++              {container.name}
++            </li>
++          ))}
++        </ul>
++      ),
++    });
++    if (confirmed) docker.deleteContainers(stack.key, stack.containers, title);
++  };
++
++  return (
++    <section aria-label={title}>
++      <DockerRow
++        heading
++        showsActions
++        icon={
++          pending ? (
++            <Spinner size="xs" />
++          ) : (
++            <ChevronDownIcon
++              aria-hidden
++              className={cn("size-3.5 transition-transform", !open && "-rotate-90")}
++            />
++          )
++        }
++        title={title}
++        expanded={open}
++        onClick={() => setOpen((shown) => !shown)}
++        meta={
++          origin ? (
++            <span dir="auto" className="truncate">
++              {origin}
++            </span>
++          ) : null
++        }
++        status={
++          pending ? (
++            m(PENDING_LABELS[pending])
++          ) : (
++            <>
++              {failed > 0 ? (
++                <span className="shrink-0 text-destructive">{gt`${{ failed }} failed`}</span>
++              ) : null}
++              <span className="shrink-0">
++                {gt`${{ running }} of ${{ total: stack.containers.length }} running`}
++              </span>
++            </>
++          )
++        }
++        actions={
++          startable ? (
++            <RowActionButton
++              label={gt`Start all in ${{ title }}`}
++              tooltip={gt`Start all`}
++              disabled={busy}
++              onClick={() => docker.runStackAction("start", stack, title)}
++            >
++              <PlayIcon aria-hidden className="size-3.5" />
++            </RowActionButton>
++          ) : null
++        }
++        menuLabel={gt`More actions for ${{ title }}`}
++        menu={
++          <>
++            {isCompose ? (
++              <>
++                {/* Only finished jobs are left, so there is no play button to run them again. */}
++                {!startable && running < stack.containers.length ? (
++                  <MenuItem
++                    disabled={busy}
++                    onClick={() => docker.runStackAction("start", stack, title)}
++                  >
++                    <PlayIcon aria-hidden />
++                    <T>Start all</T>
++                  </MenuItem>
++                ) : null}
++                <MenuItem
++                  disabled={busy || running === 0}
++                  onClick={() => void confirmThen("restart")}
++                >
++                  <RotateCwIcon aria-hidden />
++                  <T>Restart all</T>
++                </MenuItem>
++                <MenuItem disabled={busy || running === 0} onClick={() => void confirmThen("stop")}>
++                  <SquareIcon aria-hidden />
++                  <T>Stop all</T>
++                </MenuItem>
++                <MenuSeparator />
++              </>
++            ) : null}
++            <MenuItem variant="destructive" disabled={busy} onClick={() => void confirmDeleteAll()}>
++              <Trash2Icon aria-hidden />
++              <T>Delete all</T>
++            </MenuItem>
++          </>
++        }
++      />
++      {open ? (
++        <ul>
++          {stack.containers.map((container) => (
++            <ContainerRow
++              key={container.id}
++              container={container}
++              stack={stack}
++              docker={docker}
++              onOpenPort={props.onOpenPort}
++            />
++          ))}
++        </ul>
++      ) : null}
++    </section>
++  );
++}
++
++/** Stacks and their containers, those of this workspace first. */
++export function DockerContainerList(props: {
++  readonly containers: ReadonlyArray<DockerContainer>;
++  readonly workspace: ReadonlyArray<DockerStack>;
++  readonly other: ReadonlyArray<DockerStack>;
++  readonly threads: ReadonlyArray<{ readonly title: string; readonly worktreePath: string | null }>;
++  readonly docker: DockerActions;
++  readonly onOpenPort: (port: number) => void;
++  /** Null when the thread has no folder to look for Compose files in. */
++  readonly onComposeUp: (() => void) | null;
++}) {
++  const { containers, workspace, other, onComposeUp } = props;
++  const gt = useGT();
++  if (containers.length === 0) {
++    return (
++      <PanelMessage
++        title={gt`No containers`}
++        detail={gt`Containers you start on this machine show up here.`}
++      >
++        {onComposeUp ? (
++          <Button size="sm" variant="outline" onClick={onComposeUp}>
++            <PlayIcon className="size-3.5" />
++            <T>Compose up</T>
++          </Button>
++        ) : null}
++      </PanelMessage>
++    );
++  }
++  const running = containers.filter(isRunning).length;
++  const failed = containers.filter(hasFailed).length;
++  const count = containers.length;
++  const section = (stack: DockerStack, elsewhere: boolean) => (
++    <StackSection
++      key={stack.key}
++      stack={stack}
++      threadTitle={stackThread(stack, props.threads)?.title ?? null}
++      elsewhere={elsewhere}
++      docker={props.docker}
++      onOpenPort={props.onOpenPort}
++    />
++  );
++  return (
++    <>
++      <ScrollArea scrollFade className="min-h-0 flex-1">
++        <div className="flex flex-col p-1.5">
++          <h2 className={GROUP_LABEL_CLASS}>
++            <T>This workspace</T>
++          </h2>
++          {workspace.length === 0 ? (
++            <p className="px-2 pb-1 text-xs text-muted-foreground/70">
++              <T>No containers were started from here.</T>
++            </p>
++          ) : (
++            workspace.map((stack) => section(stack, false))
++          )}
++          {other.length > 0 ? (
++            <div className={NEXT_GROUP_CLASS}>
++              <h2 className={GROUP_LABEL_CLASS}>
++                <T>Elsewhere on this machine</T>
++              </h2>
++              {other.map((stack) => section(stack, true))}
++            </div>
++          ) : null}
++        </div>
++      </ScrollArea>
++      <DockerFooter
++        action={
++          onComposeUp ? (
++            <Button size="xs" variant="ghost" onClick={onComposeUp}>
++              <PlayIcon className="size-3.5" />
++              <T>Compose up</T>
++            </Button>
++          ) : null
++        }
++      >
++        <span>{gt`${{ running }} running`}</span>
++        {failed > 0 ? <span>{gt`${{ failed }} failed`}</span> : null}
++        <span>
++          {gt`${plural({ count }, { one: part`${{ count }} container`, other: part`${{ count }} containers` })}`}
++        </span>
++      </DockerFooter>
++    </>
++  );
++}
+diff --git a/apps/web/src/components/docker/DockerPanel.tsx b/apps/web/src/components/docker/DockerPanel.tsx
+new file mode 100644
+index 00000000..32886373
+--- /dev/null
++++ b/apps/web/src/components/docker/DockerPanel.tsx
+@@ -0,0 +1,149 @@
++import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useGT } from "gt-react";
++import {
++  ContainerIcon,
++  HammerIcon,
++  HardDriveIcon,
++  LayersIcon,
++  type LucideIcon,
++  NetworkIcon,
++} from "lucide-react";
++import { useState } from "react";
++
++import { resolveDiscoveredServerUrl } from "../../browser/browserTargetResolver";
++import { useOpenLink } from "../../browser/useOpenLink";
++import { cn } from "../../lib/utils";
++import { useQuietThreadShells } from "../../state/entities";
++import { useEnvironmentScope } from "../../state/session";
++import { Spinner } from "../ui/spinner";
++import { Toggle, ToggleGroup } from "../ui/toggle-group";
++import { DockerComposeDialog } from "./DockerComposeDialog";
++import { DockerContainerList } from "./DockerContainerList";
++import { groupStacks } from "./dockerContainers";
++import { DockerResourceList } from "./DockerResourceList";
++import type { ResourceKind } from "./dockerResources";
++import { PanelMessage, ProblemMessage } from "./DockerRows";
++import { useDocker } from "./useDocker";
++import { useDockerResources } from "./useDockerResources";
++
++type Section = "container" | ResourceKind;
++
++export function DockerPanel(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly workspaceRoot: string | undefined;
++  readonly visible: boolean;
++}) {
++  const { threadRef } = props;
++  const gt = useGT();
++  const canRead = useEnvironmentScope(threadRef.environmentId, AuthTerminalReadScope);
++  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
++  const allowed = canRead && canOperate;
++  const active = props.visible && allowed;
++  const [section, setSection] = useState<Section>("container");
++  const [composing, setComposing] = useState(false);
++  const docker = useDocker(threadRef, active);
++  const resources = useDockerResources(
++    threadRef,
++    active && section !== "container" ? section : null,
++  );
++  const openLink = useOpenLink(threadRef);
++  const threads = useQuietThreadShells();
++  const { containers: all, problem } = docker.state;
++
++  if (!allowed) {
++    return (
++      <PanelMessage
++        title={gt`No access to Docker`}
++        detail={gt`This needs permission to use terminals on this machine.`}
++      />
++    );
++  }
++  if (problem) return <ProblemMessage problem={problem} onRetry={docker.refresh} />;
++  if (all === null) {
++    return (
++      <div role="status" className="flex h-full items-center justify-center">
++        <Spinner size="sm" aria-label={gt`Loading containers`} />
++      </div>
++    );
++  }
++
++  const containers = all.filter(({ kubernetes }) => !kubernetes);
++  const { workspaceRoot } = props;
++  const { workspace, other } = groupStacks(containers, workspaceRoot ?? "");
++  const workspaceContainers = workspace.flatMap((stack) => stack.containers);
++  const sections: ReadonlyArray<{
++    readonly value: Section;
++    readonly label: string;
++    readonly Icon: LucideIcon;
++  }> = [
++    { value: "container", label: gt`Containers`, Icon: ContainerIcon },
++    { value: "volume", label: gt`Volumes`, Icon: HardDriveIcon },
++    { value: "image", label: gt`Images`, Icon: LayersIcon },
++    { value: "build", label: gt`Builds`, Icon: HammerIcon },
++    { value: "network", label: gt`Networks`, Icon: NetworkIcon },
++  ];
++  return (
++    <div className="flex h-full min-h-0 flex-col">
++      <nav aria-label={gt`Docker sections`} className="@container/docker px-2 pt-1 pb-0.5">
++        <ToggleGroup
++          className="max-w-full flex-wrap"
++          value={[section]}
++          onValueChange={([next]) => {
++            const picked = sections.find(({ value }) => value === next);
++            if (picked) setSection(picked.value);
++          }}
++        >
++          {/* A narrow panel spells out only the open section. */}
++          {sections.map(({ value, label, Icon }) => (
++            <Toggle key={value} value={value} aria-label={label}>
++              <Icon aria-hidden className="size-3.5 @min-[25rem]/docker:hidden" />
++              <span className={cn(value !== section && "@max-[25rem]/docker:hidden")}>{label}</span>
++            </Toggle>
++          ))}
++        </ToggleGroup>
++      </nav>
++      <div className="flex min-h-0 flex-1 flex-col">
++        {section === "container" ? (
++          <DockerContainerList
++            containers={containers}
++            workspace={workspace}
++            other={other}
++            threads={threads.filter(
++              ({ environmentId }) => environmentId === threadRef.environmentId,
++            )}
++            docker={docker}
++            onComposeUp={workspaceRoot ? () => setComposing(true) : null}
++            onOpenPort={(port) => {
++              const url = resolveDiscoveredServerUrl(
++                threadRef.environmentId,
++                `http://localhost:${port}`,
++              );
++              void openLink(url);
++            }}
++          />
++        ) : (
++          <DockerResourceList
++            // Each section scrolls by itself.
++            key={section}
++            kind={section}
++            containers={all}
++            workspaceContainers={workspaceContainers}
++            resources={resources}
++            openInTerminal={docker.openInTerminal}
++          />
++        )}
++      </div>
++      {composing && workspaceRoot ? (
++        <DockerComposeDialog
++          threadRef={threadRef}
++          root={workspaceRoot}
++          containers={all}
++          workspaceContainers={workspaceContainers}
++          onRun={docker.openInTerminal}
++          onClose={() => setComposing(false)}
++        />
++      ) : null}
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/docker/DockerResourceList.tsx b/apps/web/src/components/docker/DockerResourceList.tsx
+new file mode 100644
+index 00000000..8e0e84d5
+--- /dev/null
++++ b/apps/web/src/components/docker/DockerResourceList.tsx
+@@ -0,0 +1,376 @@
++import { msg, part, plural, T, useGT, useMessages } from "gt-react";
++import {
++  CopyIcon,
++  HammerIcon,
++  HardDriveIcon,
++  LayersIcon,
++  NetworkIcon,
++  ScrollTextIcon,
++  Trash2Icon,
++} from "lucide-react";
++
++import { requestConfirmDialog } from "../../confirmDialog";
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import { cn } from "../../lib/utils";
++import { RelativeTime } from "../RelativeTime";
++import { Button } from "../ui/button";
++import { MenuItem } from "../ui/menu";
++import { ScrollArea } from "../ui/scroll-area";
++import { Spinner } from "../ui/spinner";
++import type { DockerContainer } from "./dockerContainers";
++import {
++  buildLogsCommand,
++  canDelete,
++  type DockerResource,
++  formatBytes,
++  groupResources,
++  parseResources,
++  type ResourceKind,
++  sizeInBytes,
++} from "./dockerResources";
++import {
++  DockerFooter,
++  DockerRow,
++  GROUP_LABEL_CLASS,
++  NEXT_GROUP_CLASS,
++  PanelMessage,
++  ProblemMessage,
++} from "./DockerRows";
++import { BUILD_CACHE, type useDockerResources } from "./useDockerResources";
++
++const ICONS = {
++  volume: HardDriveIcon,
++  image: LayersIcon,
++  network: NetworkIcon,
++  build: HammerIcon,
++};
++
++const UNNAMED: Record<ResourceKind, string> = {
++  volume: msg("Unnamed volume"),
++  image: msg("Untagged image"),
++  network: msg("Unnamed network"),
++  build: msg("Unnamed build"),
++};
++
++const EMPTY: Record<ResourceKind, string> = {
++  volume: msg("No volumes"),
++  image: msg("No images"),
++  network: msg("No networks"),
++  build: msg("No builds"),
++};
++
++/** What deleting costs, said before the user agrees to it. */
++const CONSEQUENCE: Record<ResourceKind, string> = {
++  volume: msg("The data in it can't be recovered."),
++  image: msg("Docker downloads or builds it again when something needs it."),
++  network: msg("Compose creates it again the next time the stack starts."),
++  build: msg("Only the record and its logs go. Images it made stay."),
++};
++
++/** Too little to tell one unnamed thing from another, but it fits a row. */
++const shortId = (id: string) => id.replace(/^sha256:/, "").slice(0, 12);
++
++function useCountLabel() {
++  const gt = useGT();
++  return (kind: ResourceKind, count: number) =>
++    ({
++      volume: gt`${plural({ count }, { one: part`${{ count }} volume`, other: part`${{ count }} volumes` })}`,
++      image: gt`${plural({ count }, { one: part`${{ count }} image`, other: part`${{ count }} images` })}`,
++      network: gt`${plural({ count }, { one: part`${{ count }} network`, other: part`${{ count }} networks` })}`,
++      build: gt`${plural({ count }, { one: part`${{ count }} build`, other: part`${{ count }} builds` })}`,
++    })[kind];
++}
++
++type Resources = ReturnType<typeof useDockerResources>;
++
++function ResourceRow(props: {
++  readonly kind: ResourceKind;
++  readonly item: DockerResource;
++  readonly resources: Resources;
++  readonly openInTerminal: (command: string | null) => void;
++}) {
++  const { kind, item, resources } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const { copyToClipboard } = useCopyToClipboard();
++  const Icon = ICONS[kind];
++  const title = item.name || m(UNNAMED[kind]);
++  const deleting = resources.deleting.has(item.id);
++  const users = [
++    ...new Set(
++      item.usedBy.map((container) =>
++        container.kubernetes ? "Kubernetes" : container.service || container.name,
++      ),
++    ),
++  ].join(", ");
++
++  const confirmDelete = async () => {
++    const question = gt`Delete "${{ title }}"?`;
++    if (
++      await requestConfirmDialog(`${question}\n${m(CONSEQUENCE[kind])}`, {
++        variant: "destructive",
++      })
++    ) {
++      resources.remove(kind, [item.id], title);
++    }
++  };
++
++  return (
++    <li>
++      <DockerRow
++        icon={deleting ? <Spinner size="xs" /> : <Icon aria-hidden className="size-4" />}
++        title={title}
++        // A name this short is never cut off, so a tooltip would only repeat it.
++        tooltip={item.name.length > 32 ? item.name : item.name ? null : item.id}
++        {...(kind === "build"
++          ? {
++              label: gt`Show logs of build ${{ title }}`,
++              onClick: () => props.openInTerminal(buildLogsCommand(item.id)),
++            }
++          : {})}
++        status={
++          deleting ? (
++            <T>Deleting…</T>
++          ) : item.failed || item.size || item.createdAt ? (
++            <>
++              {item.failed ? (
++                <span className="text-destructive">
++                  <T>Failed</T>
++                </span>
++              ) : null}
++              {item.size ? <span className="shrink-0">{item.size}</span> : null}
++              {item.createdAt ? <RelativeTime timestamp={item.createdAt} /> : null}
++            </>
++          ) : null
++        }
++        meta={
++          !item.name || item.builtIn || users || item.project ? (
++            <>
++              {item.name ? null : <span className="shrink-0 font-mono">{shortId(item.id)}</span>}
++              {item.builtIn ? <T>Built into Docker</T> : null}
++              {users ? (
++                <span className="truncate">{gt`Used by ${{ containers: users }}`}</span>
++              ) : item.project ? (
++                <span className="truncate">{gt`From ${{ project: item.project }}`}</span>
++              ) : null}
++            </>
++          ) : null
++        }
++        menuLabel={gt`More actions for ${{ title }}`}
++        menu={
++          <>
++            {kind === "build" ? (
++              <MenuItem onClick={() => props.openInTerminal(buildLogsCommand(item.id))}>
++                <ScrollTextIcon aria-hidden />
++                <T>Logs</T>
++              </MenuItem>
++            ) : null}
++            <MenuItem
++              onClick={() => copyToClipboard(kind === "network" ? item.name : item.id, undefined)}
++            >
++              <CopyIcon aria-hidden />
++              {kind === "build" || !item.name ? <T>Copy ID</T> : <T>Copy name</T>}
++            </MenuItem>
++            <MenuItem
++              variant="destructive"
++              disabled={deleting || !canDelete(item)}
++              onClick={() => void confirmDelete()}
++            >
++              <Trash2Icon aria-hidden />
++              {users ? (
++                <T>Delete (in use)</T>
++              ) : (
++                <T context="verb, removes something for good">Delete</T>
++              )}
++            </MenuItem>
++          </>
++        }
++      />
++    </li>
++  );
++}
++
++function ResourceGroup(props: {
++  readonly kind: ResourceKind;
++  readonly heading: string;
++  readonly first: boolean;
++  readonly items: ReadonlyArray<DockerResource>;
++  readonly resources: Resources;
++  readonly openInTerminal: (command: string | null) => void;
++}) {
++  const { kind, items, resources } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const countLabel = useCountLabel();
++  // Named ones first: those are the ones someone may miss.
++  const deletable = items
++    .filter(canDelete)
++    .toSorted((left, right) => Number(left.name === "") - Number(right.name === ""));
++  if (items.length === 0) return null;
++
++  const confirmDeleteAll = async () => {
++    const title = countLabel(kind, deletable.length);
++    const kept = items.length - deletable.length;
++    const lines = [
++      gt`Delete ${{ title }}?`,
++      kind === "volume" ? gt`The data in them can't be recovered.` : null,
++      kind === "build" ? gt`Only the records and their logs go. Images they made stay.` : null,
++      kept > 0 ? gt`${{ kept }} still in use will be kept.` : null,
++    ].filter((line) => line !== null);
++    const confirmed = await requestConfirmDialog(
++      [lines[0], lines.slice(1).join(" ")].filter(Boolean).join("\n"),
++      {
++        variant: "destructive",
++        details: (
++          <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
++            {deletable.map((item) => (
++              <li key={item.id} dir="ltr" className="flex justify-between gap-3">
++                <span className="min-w-0 truncate">
++                  {item.name || `${m(UNNAMED[kind])} ${shortId(item.id)}`}
++                </span>
++                <span className="shrink-0 tabular-nums">{item.size}</span>
++              </li>
++            ))}
++          </ul>
++        ),
++      },
++    );
++    if (confirmed) {
++      resources.remove(
++        kind,
++        deletable.map(({ id }) => id),
++        title,
++      );
++    }
++  };
++
++  return (
++    <section aria-label={props.heading} className={cn(!props.first && NEXT_GROUP_CLASS)}>
++      <div className="flex min-h-7 items-center gap-1">
++        <h2 className={cn(GROUP_LABEL_CLASS, "min-w-0 flex-1 truncate")}>{props.heading}</h2>
++        {deletable.length > 0 ? (
++          <Button
++            size="xs"
++            variant="ghost"
++            aria-label={gt`Delete all: ${{ group: props.heading }}`}
++            disabled={deletable.some(({ id }) => resources.deleting.has(id))}
++            onClick={() => void confirmDeleteAll()}
++          >
++            <Trash2Icon aria-hidden className="size-3.5" />
++            {deletable.length === items.length ? <T>Delete all</T> : <T>Delete unused</T>}
++          </Button>
++        ) : null}
++      </div>
++      <ul>
++        {items.map((item) => (
++          <ResourceRow
++            key={item.id}
++            kind={kind}
++            item={item}
++            resources={resources}
++            openInTerminal={props.openInTerminal}
++          />
++        ))}
++      </ul>
++    </section>
++  );
++}
++
++function BuildCacheRow(props: { readonly size: string; readonly resources: Resources }) {
++  const { size, resources } = props;
++  const gt = useGT();
++  const clearing = resources.deleting.has(BUILD_CACHE);
++  const confirmClear = async () => {
++    const message = [
++      gt`Clear the build cache?`,
++      gt`This frees up to ${{ size }}. The next build of each image takes longer.`,
++    ].join("\n");
++    if (await requestConfirmDialog(message, { variant: "destructive" })) resources.clearCache();
++  };
++  return (
++    <DockerRow
++      icon={clearing ? <Spinner size="xs" /> : <LayersIcon aria-hidden className="size-4" />}
++      title={gt`Build cache`}
++      status={clearing ? <T>Clearing…</T> : size}
++      menuLabel={gt`More actions for the build cache`}
++      menu={
++        <MenuItem variant="destructive" disabled={clearing} onClick={() => void confirmClear()}>
++          <Trash2Icon aria-hidden />
++          <T>Clear build cache</T>
++        </MenuItem>
++      }
++    />
++  );
++}
++
++/** Volumes, images, networks or builds. Deleting here never touches another section. */
++export function DockerResourceList(props: {
++  readonly kind: ResourceKind;
++  /** Every container, since any of them can be what uses something. */
++  readonly containers: ReadonlyArray<DockerContainer>;
++  readonly workspaceContainers: ReadonlyArray<DockerContainer>;
++  readonly resources: Resources;
++  readonly openInTerminal: (command: string | null) => void;
++}) {
++  const { kind, resources } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const countLabel = useCountLabel();
++  const { output, problem } = resources.answer;
++  if (problem) return <ProblemMessage problem={problem} onRetry={resources.refresh} />;
++  if (output === null) {
++    return (
++      <div role="status" className="flex h-full items-center justify-center">
++        <Spinner size="sm" aria-label={gt({ context: "reading a list from Docker" })`Loading`} />
++      </div>
++    );
++  }
++  const { items, cacheSize } = parseResources(kind, output, props.containers);
++  const showsCache = kind === "build" && sizeInBytes(cacheSize) > 0;
++  if (items.length === 0 && !showsCache) return <PanelMessage title={m(EMPTY[kind])} />;
++
++  const { workspace, elsewhere, unused } = groupResources(items, props.workspaceContainers);
++  const groups: ReadonlyArray<readonly [string, ReadonlyArray<DockerResource>]> =
++    kind === "build"
++      ? [[gt`Recent builds`, items.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))]]
++      : [
++          [gt`This workspace`, workspace],
++          [gt`Elsewhere on this machine`, elsewhere],
++          [gt`Unused`, unused],
++        ];
++  const shown = groups.filter(([, members]) => members.length > 0);
++  const bytes = (list: ReadonlyArray<DockerResource>) =>
++    formatBytes(list.reduce((sum, { size }) => sum + sizeInBytes(size), 0));
++  return (
++    <>
++      <ScrollArea scrollFade className="min-h-0 flex-1">
++        <div className="flex flex-col p-1.5">
++          {showsCache ? <BuildCacheRow size={cacheSize} resources={resources} /> : null}
++          {shown.map(([heading, members], index) => (
++            <ResourceGroup
++              key={heading}
++              kind={kind}
++              heading={heading}
++              first={index === 0 && !showsCache}
++              items={members}
++              resources={resources}
++              openInTerminal={props.openInTerminal}
++            />
++          ))}
++        </div>
++      </ScrollArea>
++      <DockerFooter>
++        <span>{countLabel(kind, items.length)}</span>
++        {/* Images share layers, so adding theirs up would promise too much. */}
++        {kind === "volume" ? <span>{bytes(items)}</span> : null}
++        {kind !== "build" && unused.length > 0 ? (
++          <span>
++            {kind === "volume"
++              ? gt`${{ count: unused.length }} unused, ${{ size: bytes(unused) }}`
++              : gt`${{ count: unused.length }} unused`}
++          </span>
++        ) : null}
++      </DockerFooter>
++    </>
++  );
++}
+diff --git a/apps/web/src/components/docker/DockerRows.tsx b/apps/web/src/components/docker/DockerRows.tsx
+new file mode 100644
+index 00000000..33078aad
+--- /dev/null
++++ b/apps/web/src/components/docker/DockerRows.tsx
+@@ -0,0 +1,239 @@
++import { T, useGT } from "gt-react";
++import { ContainerIcon, MoreHorizontalIcon } from "lucide-react";
++import { type ReactNode, useState } from "react";
++
++import { cn } from "../../lib/utils";
++import { Button } from "../ui/button";
++import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import type { DockerProblem } from "./useDocker";
++
++export const GROUP_LABEL_CLASS = "px-2 py-1 text-xs font-medium text-muted-foreground";
++export const NEXT_GROUP_CLASS = "mt-2 border-t border-border/60 pt-2";
++/** Shows on hover in place of the status, like the rows of T3 Code's other tabs. */
++const REVEAL_CLASS =
++  "pointer-events-none opacity-0 group-hover/docker-row:pointer-events-auto group-hover/docker-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100";
++const GIVE_WAY_CLASS =
++  "group-hover/docker-row:opacity-0 group-has-[[data-docker-actions]_:focus-visible]/docker-row:opacity-0 group-has-[[data-popup-open]]/docker-row:opacity-0 pointer-coarse:opacity-0";
++
++/** One line, or two with `meta`. The whole row is the title's click target. */
++export function DockerRow(props: {
++  readonly icon: ReactNode;
++  readonly title: string;
++  readonly heading?: boolean;
++  readonly depth?: number;
++  readonly onClick?: () => void;
++  /** Says what a click does, for a screen reader. */
++  readonly label?: string;
++  readonly description?: string;
++  readonly expanded?: boolean;
++  readonly tooltip?: string | null;
++  /** Right after the title, and clickable by itself. */
++  readonly beside?: ReactNode;
++  readonly meta?: ReactNode;
++  readonly status?: ReactNode;
++  readonly actions?: ReactNode;
++  /** Keeps the actions in sight, next to the status. */
++  readonly showsActions?: boolean;
++  readonly menuLabel: string;
++  readonly menu: ReactNode;
++}) {
++  const [menuOpen, setMenuOpen] = useState(false);
++  const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
++  const titleClass = cn(
++    "min-w-0 truncate text-left text-sm text-foreground",
++    props.heading && "font-medium",
++  );
++  const title = props.onClick ? (
++    <button
++      type="button"
++      dir="auto"
++      aria-label={props.label}
++      aria-description={props.description}
++      aria-expanded={props.expanded}
++      className={cn(
++        titleClass,
++        "cursor-pointer outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/70 focus-visible:after:ring-inset",
++      )}
++      onClick={props.onClick}
++    >
++      {props.title}
++    </button>
++  ) : (
++    <span dir="auto" className={titleClass}>
++      {props.title}
++    </span>
++  );
++  const status = props.status ? (
++    <span
++      className={cn(
++        "pointer-events-none ml-auto flex min-w-12 items-center justify-end gap-1.5 text-2xs text-muted-foreground tabular-nums",
++        props.showsActions ? "shrink-0" : GIVE_WAY_CLASS,
++      )}
++    >
++      {props.status}
++    </span>
++  ) : null;
++  return (
++    <div
++      className="group/docker-row relative flex w-full items-center gap-2 rounded-md py-1 pr-2 hover:bg-accent/60"
++      style={{ paddingLeft: `${0.5 + (props.depth ?? 0) * 1.5}rem` }}
++      onContextMenu={(event) => {
++        event.preventDefault();
++        event.stopPropagation();
++        setMenuPosition({ x: event.clientX, y: event.clientY });
++        setMenuOpen(true);
++      }}
++    >
++      <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
++        {props.icon}
++      </span>
++      <span className="min-w-0 flex-1">
++        <span className="flex min-w-0 items-center gap-2">
++          {props.tooltip ? (
++            <SharedTooltipTrigger
++              render={title}
++              label={<span className="block max-w-80 wrap-anywhere">{props.tooltip}</span>}
++            />
++          ) : (
++            title
++          )}
++          {props.beside ? (
++            <span className="relative flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
++              {props.beside}
++            </span>
++          ) : null}
++          {props.showsActions ? null : status}
++        </span>
++        {props.meta ? (
++          <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
++            {props.meta}
++          </span>
++        ) : null}
++      </span>
++      {props.showsActions ? status : null}
++      <span
++        data-docker-actions=""
++        className={cn(
++          "flex items-center gap-0.5",
++          props.showsActions
++            ? "relative -mr-1 shrink-0"
++            : cn(
++                "absolute top-1/2 right-1 -translate-y-1/2 rounded-r-md bg-background pl-4 [mask-image:linear-gradient(to_right,transparent,black_1rem)]",
++                REVEAL_CLASS,
++              ),
++        )}
++      >
++        {props.showsActions ? null : <span aria-hidden className="absolute inset-0 bg-accent/60" />}
++        {props.actions}
++        <Menu
++          open={menuOpen}
++          onOpenChange={(open) => {
++            setMenuOpen(open);
++            if (!open) setMenuPosition(null);
++          }}
++        >
++          <MenuTrigger
++            render={
++              <Button
++                variant="ghost"
++                size="icon-micro"
++                aria-label={props.menuLabel}
++                className="relative"
++              >
++                <MoreHorizontalIcon aria-hidden className="size-3.5" />
++              </Button>
++            }
++          />
++          <MenuPopup
++            anchor={
++              menuPosition
++                ? {
++                    getBoundingClientRect: () => new DOMRect(menuPosition.x, menuPosition.y, 0, 0),
++                  }
++                : undefined
++            }
++            align={menuPosition ? "start" : "end"}
++            side="bottom"
++            sideOffset={menuPosition ? 0 : 4}
++          >
++            {props.menu}
++          </MenuPopup>
++        </Menu>
++      </span>
++    </div>
++  );
++}
++
++export function DockerFooter(props: { readonly children: ReactNode; readonly action?: ReactNode }) {
++  return (
++    <footer className="flex min-h-9 items-center justify-between gap-2 border-t border-border/60 px-2 py-1 text-2xs text-muted-foreground">
++      <span className="flex min-w-0 flex-wrap gap-x-2 tabular-nums">{props.children}</span>
++      {props.action}
++    </footer>
++  );
++}
++
++export function RowActionButton(props: {
++  readonly label: string;
++  readonly tooltip: string;
++  readonly disabled: boolean;
++  readonly onClick: () => void;
++  readonly children: ReactNode;
++}) {
++  return (
++    <SharedTooltipTrigger
++      render={
++        <Button
++          variant="ghost"
++          size="icon-micro"
++          aria-label={props.label}
++          disabled={props.disabled}
++          onClick={props.onClick}
++          className="relative"
++        >
++          {props.children}
++        </Button>
++      }
++      label={props.tooltip}
++    />
++  );
++}
++
++export function PanelMessage(props: {
++  readonly title: string;
++  readonly detail?: string;
++  readonly children?: ReactNode;
++}) {
++  return (
++    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
++      <ContainerIcon aria-hidden className="size-6 text-muted-foreground/60" />
++      <p className="text-sm font-medium">{props.title}</p>
++      {props.detail ? (
++        <p className="max-w-60 text-xs break-words text-muted-foreground">{props.detail}</p>
++      ) : null}
++      {props.children}
++    </div>
++  );
++}
++
++export function ProblemMessage(props: {
++  readonly problem: DockerProblem;
++  readonly onRetry: () => void;
++}) {
++  const gt = useGT();
++  const { problem } = props;
++  const [title, detail] =
++    problem.kind === "not-installed"
++      ? [gt`Docker isn't installed`, gt`Install Docker on this machine to see its containers.`]
++      : problem.kind === "not-running"
++        ? [gt`Docker isn't running`, gt`Start Docker and its containers show up here.`]
++        : [gt`Could not read containers`, problem.detail];
++  return (
++    <PanelMessage title={title} detail={detail}>
++      <Button variant="outline" size="sm" onClick={props.onRetry}>
++        <T>Try again</T>
++      </Button>
++    </PanelMessage>
++  );
++}
+diff --git a/apps/web/src/components/docker/dockerCompose.test.ts b/apps/web/src/components/docker/dockerCompose.test.ts
+new file mode 100644
+index 00000000..eefb7b91
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerCompose.test.ts
+@@ -0,0 +1,83 @@
++import { expect, it } from "vite-plus/test";
++
++import {
++  composeConflicts,
++  composeUpCommand,
++  defaultComposeFiles,
++  parseComposeCheck,
++  parseComposeFiles,
++} from "./dockerCompose";
++import type { DockerContainer } from "./dockerContainers";
++
++const container = (over: Partial<DockerContainer>): DockerContainer => ({
++  id: "c1",
++  name: "shop-web-1",
++  image: "",
++  imageId: "",
++  volumes: [],
++  networks: [],
++  kubernetes: false,
++  project: "shop",
++  service: "web",
++  folder: "/w/shop/one",
++  configFiles: "/w/shop/one/compose.blue.yaml",
++  status: "running",
++  exitCode: 0,
++  error: "",
++  outOfMemory: false,
++  health: "",
++  ports: [{ host: 8080, container: 80 }],
++  ...over,
++});
++
++it("lists Compose files nearest the root first, without examples", () => {
++  const output =
++    "./python/docker-compose.yaml\r\n./docker-compose.yaml\r\n./compose.blue.yaml\r\n./docker-compose.override.example.yaml\r\nfind: x";
++  expect(parseComposeFiles(output)).toEqual([
++    "compose.blue.yaml",
++    "docker-compose.yaml",
++    "python/docker-compose.yaml",
++  ]);
++});
++
++it("picks recorded files, then remembered ones, then what Compose would read, and never guesses", () => {
++  const files = [
++    "compose.blue.yaml",
++    "docker-compose.override.yaml",
++    "docker-compose.yaml",
++    "x/compose.yaml",
++  ];
++  const input = { files, root: "/w/shop/one", workspaceContainers: [], remembered: null };
++  const standard = ["docker-compose.yaml", "docker-compose.override.yaml"];
++  expect(defaultComposeFiles(input)).toEqual(standard);
++  expect(defaultComposeFiles({ ...input, remembered: ["x/compose.yaml"] })).toEqual([
++    "x/compose.yaml",
++  ]);
++  expect(defaultComposeFiles({ ...input, remembered: ["gone.yaml"] })).toEqual(standard);
++  expect(defaultComposeFiles({ ...input, workspaceContainers: [container({})] })).toEqual([
++    "compose.blue.yaml",
++  ]);
++  expect(defaultComposeFiles({ ...input, files: ["compose.blue.yaml"] })).toEqual([]);
++});
++
++it("quotes file names the shell would read as something else", () => {
++  expect(composeUpCommand(["a.yaml", "my app/it's.yaml"], true)).toBe(
++    String.raw`docker compose -f a.yaml -f 'my app/it'\''s.yaml' up -d --build`,
++  );
++});
++
++it("warns about another workspace's stack and about ports in use", () => {
++  const check = parseComposeCheck(
++    'name: shop\r\n        published: "8080"\r\n  published: "90-91"',
++  );
++  expect(check).toEqual({ project: "shop", ports: [8080, 90, 91] });
++  const other = container({ id: "c2", name: "blog", project: "blog", folder: "/w/blog" });
++  expect(composeConflicts(check, [container({}), other], "/w/shop/two")).toEqual({
++    takesOver: "shop/one",
++    ports: [{ port: 8080, usedBy: "blog" }],
++  });
++  expect(composeConflicts(check, [container({})], "/w/shop/one")).toEqual({
++    takesOver: null,
++    ports: [],
++  });
++});
+diff --git a/apps/web/src/components/docker/dockerCompose.ts b/apps/web/src/components/docker/dockerCompose.ts
+new file mode 100644
+index 00000000..edee3577
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerCompose.ts
+@@ -0,0 +1,116 @@
++import {
++  comparablePath,
++  DOCKER_PATH,
++  type DockerContainer,
++  isInside,
++  isRunning,
++  shortFolder,
++} from "./dockerContainers";
++
++/** Not from Git: override files are often ignored there. */
++export const FIND_COMPOSE_SCRIPT = String.raw`cd "$FACELIFT_DOCKER_ROOT" && find . -maxdepth 5 \( -name node_modules -o -name vendor -o -name dist -o -name '.?*' \) -prune -o -type f \( -iname '*compose*.yml' -o -iname '*compose*.yaml' \) -print | head -200`;
++
++const depth = (path: string) => path.split("/").length;
++
++/** Paths below the workspace, the ones nearest its root first. */
++export function parseComposeFiles(output: string): ReadonlyArray<string> {
++  return output
++    .split(/\r*\n/)
++    .filter((line) => line.startsWith("./") && !/example|sample|template/i.test(line))
++    .map((line) => line.slice(2))
++    .toSorted((left, right) => depth(left) - depth(right) || left.localeCompare(right));
++}
++
++const BASE = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
++
++/** What Compose itself would read when run in the workspace, or nothing: it never guesses. */
++function standardFiles(files: ReadonlyArray<string>): ReadonlyArray<string> {
++  const base = BASE.find((name) => files.includes(name));
++  if (base === undefined) return [];
++  const override = [".yml", ".yaml"]
++    .map((extension) => base.replace(/\.ya?ml$/, `.override${extension}`))
++    .find((name) => files.includes(name));
++  return override === undefined ? [base] : [base, override];
++}
++
++/** The files the workspace's containers came from, else the last choice, else the standard ones. */
++export function defaultComposeFiles(input: {
++  readonly files: ReadonlyArray<string>;
++  readonly root: string;
++  readonly workspaceContainers: ReadonlyArray<DockerContainer>;
++  readonly remembered: ReadonlyArray<string> | null;
++}): ReadonlyArray<string> {
++  const { files, workspaceContainers, remembered } = input;
++  const root = `${comparablePath(input.root)}/`;
++  const recorded = workspaceContainers
++    .find(({ configFiles }) => configFiles !== "")
++    ?.configFiles.split(",")
++    .map(comparablePath)
++    .map((path) => (path.startsWith(root) ? path.slice(root.length) : path));
++  const usable = [recorded, remembered].find(
++    (choice) => choice && choice.length > 0 && choice.every((file) => files.includes(file)),
++  );
++  return usable ?? standardFiles(files);
++}
++
++const quote = (path: string) =>
++  /^[\w./@+-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
++const fileFlags = (files: ReadonlyArray<string>) =>
++  files.map((file) => ` -f ${quote(file)}`).join("");
++
++export function composeUpCommand(files: ReadonlyArray<string>, rebuild: boolean): string {
++  return `docker compose${fileFlags(files)} up -d${rebuild ? " --build" : ""}`;
++}
++
++/** Only the name and ports: the whole configuration has passwords in it. */
++export function checkComposeScript(files: ReadonlyArray<string>): string {
++  return `${DOCKER_PATH}
++cd "$FACELIFT_DOCKER_ROOT" && if config=$(docker compose${fileFlags(files)} config 2>&1)
++then printf '%s\\n' "$config" | grep -E '^name:|^ +published:'
++else printf '%s\\n' "$config" | tail -n 3; (exit 1)
++fi`;
++}
++
++export interface ComposeCheck {
++  readonly project: string;
++  readonly ports: ReadonlyArray<number>;
++}
++
++export function parseComposeCheck(output: string): ComposeCheck {
++  const ports = [...output.matchAll(/^ +published: "?(\d+)(?:-(\d+))?"?/gm)].flatMap(
++    ([, first, last]) =>
++      Array.from(
++        { length: Math.min(Number(last ?? first) - Number(first) + 1, 100) },
++        (_, index) => Number(first) + index,
++      ),
++  );
++  return { project: /^name: "?([\w-]+)/m.exec(output)?.[1] ?? "", ports: [...new Set(ports)] };
++}
++
++export interface ComposeConflicts {
++  /** The folder of another workspace whose containers this would replace. */
++  readonly takesOver: string | null;
++  readonly ports: ReadonlyArray<{ readonly port: number; readonly usedBy: string }>;
++}
++
++export function composeConflicts(
++  check: ComposeCheck,
++  containers: ReadonlyArray<DockerContainer>,
++  root: string,
++): ComposeConflicts {
++  const owner = containers.find(
++    ({ project, folder }) => project !== "" && project === check.project && !isInside(folder, root),
++  );
++  return {
++    takesOver: owner ? shortFolder(owner.folder) : null,
++    ports: check.ports.flatMap((port) => {
++      const user = containers.find(
++        (container) =>
++          container.project !== check.project &&
++          isRunning(container) &&
++          container.ports.some(({ host }) => host === port),
++      );
++      return user ? [{ port, usedBy: user.name }] : [];
++    }),
++  };
++}
+diff --git a/apps/web/src/components/docker/dockerContainers.test.ts b/apps/web/src/components/docker/dockerContainers.test.ts
+new file mode 100644
+index 00000000..4e6c2b5c
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerContainers.test.ts
+@@ -0,0 +1,153 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  actionCommand,
++  containerState,
++  containerTitle,
++  groupStacks,
++  hasFailed,
++  hasStartable,
++  listSucceeded,
++  logsCommand,
++  parseContainers,
++  stackScript,
++  stackThread,
++  startErrorReason,
++} from "./dockerContainers";
++
++const line = (over: Record<string, unknown> = {}) =>
++  JSON.stringify({
++    id: "a".repeat(64),
++    name: "/shop-api-1",
++    image: "shop-api",
++    imageId: "sha256:1",
++    volumes: ["shop-data", ""],
++    networks: ["shop_default", ""],
++    project: "shop",
++    service: "api",
++    folder: "/work/shop",
++    configFiles: "",
++    status: "running",
++    exitCode: 0,
++    error: "",
++    outOfMemory: false,
++    health: "",
++    ports: {},
++    ...over,
++  });
++const container = (over?: Record<string, unknown>) => parseContainers(line(over))[0]!;
++
++describe("parseContainers", () => {
++  it("reads containers between warnings and doubled carriage returns", () => {
++    const output = `WARNING: something\r\n${line()}\r\r\n${line({ name: "/k8s_POD_x" })}\r\n{"id":"cut`;
++    expect(parseContainers(output)).toMatchObject([
++      { name: "shop-api-1", kubernetes: false, volumes: ["shop-data"], networks: ["shop_default"] },
++      { name: "k8s_POD_x", kubernetes: true },
++    ]);
++  });
++
++  it("lists each published TCP port once", () => {
++    const ports = {
++      "8080/tcp": [
++        { HostIp: "0.0.0.0", HostPort: "9000" },
++        { HostIp: "::", HostPort: "9000" },
++      ],
++      "53/udp": [{ HostIp: "0.0.0.0", HostPort: "53" }],
++      "3120/tcp": null,
++    };
++    expect(container({ ports }).ports).toEqual([{ host: 9000, container: 8080 }]);
++  });
++});
++
++it("fails the list on any error but a container that just went away", () => {
++  const gone = "error: no such container: abc";
++  expect(listSucceeded(`${line()}\n${gone}`, 1)).toBe(true);
++  expect(listSucceeded(`${line()}\n${gone}\ntemplate parsing error: x`, 1)).toBe(false);
++  expect(listSucceeded("failed to connect to the docker API", 1)).toBe(false);
++});
++
++describe("containerState", () => {
++  it.each([
++    [{ health: "unhealthy" }, "unhealthy", false],
++    [{ status: "exited", exitCode: 143 }, "stopped", false],
++    [{ status: "exited", exitCode: 1 }, "exited", true],
++    [{ status: "exited", exitCode: 137, outOfMemory: true }, "out-of-memory", true],
++    [{ status: "created", exitCode: 127, error: "no such file" }, "start-failed", true],
++    // A stopped container keeps the health it last had.
++    [{ status: "exited", health: "unhealthy" }, "stopped", false],
++  ])("%j is %s", (over, state, failed) => {
++    expect(containerState(container(over))).toBe(state);
++    expect(hasFailed(container(over))).toBe(failed);
++  });
++});
++
++it("groups by the folder a stack was started from, not its name", () => {
++  const { workspace, other } = groupStacks(
++    [
++      container({ service: "db", status: "exited" }),
++      container({ service: "web", status: "exited", exitCode: 1 }),
++      container({ service: "api" }),
++      container({ folder: "/work/shop-2" }),
++      container({ project: "", folder: "", service: "" }),
++      container({ project: "tools", folder: "/private/work/shop/tools" }),
++    ],
++    "/work/shop/",
++  );
++  expect(workspace.map(({ name }) => name)).toEqual(["shop", "tools"]);
++  expect(workspace[0]!.containers.map(({ service }) => service)).toEqual(["web", "api", "db"]);
++  expect(other.map(({ name }) => name)).toEqual(["shop", ""]);
++});
++
++it("names scaled services by container", () => {
++  const [first, second] = [container(), container({ id: "b".repeat(64), name: "/shop-api-2" })];
++  const stack = { key: "", name: "shop", folder: "", containers: [first, second] };
++  expect(containerTitle(first, stack)).toBe("shop-api-1");
++  expect(containerTitle(first, { ...stack, containers: [first] })).toBe("api");
++});
++
++it("keeps only the reason from a start error", () => {
++  expect(
++    startErrorReason(
++      "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: no such file",
++    ),
++  ).toBe("exec: no such file");
++});
++
++it("refuses to put anything but a plain id or name in a command", () => {
++  expect(actionCommand("stop", "abc; rm -rf ~")).toBeNull();
++  expect(logsCommand("$(whoami)")).toBeNull();
++  expect(logsCommand("shop-api-1")).toBe("docker logs -f --tail 200 shop-api-1");
++});
++
++it("refuses a stack name that is not a plain Compose project", () => {
++  expect(stackScript("stop", "shop")).toMatch(/docker compose --ansi never -p shop stop$/);
++  expect(stackScript("start", "shop; rm -rf /")).toBeNull();
++  expect(stackScript("start", "-p")).toBeNull();
++  expect(stackScript("start", "")).toBeNull();
++});
++
++it("offers to start a stack only when more than finished jobs are down", () => {
++  const stack = (...containers: Array<Record<string, unknown>>) =>
++    groupStacks(
++      containers.map((over) => container(over)),
++      "",
++    ).other[0]!;
++  const job = { status: "exited", exitCode: 0 };
++  expect(hasStartable(stack({}, job))).toBe(false);
++  expect(hasStartable(stack({}, job, { status: "exited", exitCode: 137 }))).toBe(true);
++  expect(hasStartable(stack({ status: "created" }))).toBe(true);
++});
++
++it("finds the thread whose worktree a stack was started from", () => {
++  const stack = groupStacks([container({ folder: "/w/office/t3-1/docker" })], "").other[0]!;
++  const threads = [{ worktreePath: null }, { worktreePath: "/w/office/t3-10" }];
++  expect(stackThread(stack, threads)).toBeNull();
++  const owner = { worktreePath: "/w/office/t3-1" };
++  expect(stackThread(stack, [...threads, owner])).toBe(owner);
++});
++
++it("shortens a failed mount to the file and the reason", () => {
++  const error =
++    'OCI runtime create failed: error mounting "/w/office/librechat.yaml" to rootfs at "/app/librechat.yaml": mount src=/w/office/librechat.yaml: not a directory: Are you trying to mount a directory onto a file (or vice-versa)?';
++  expect(startErrorReason(error)).toBe("error mounting librechat.yaml: not a directory");
++});
+diff --git a/apps/web/src/components/docker/dockerContainers.ts b/apps/web/src/components/docker/dockerContainers.ts
+new file mode 100644
+index 00000000..8a1ce83d
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerContainers.ts
+@@ -0,0 +1,319 @@
++/** One container, as LIST_COMMAND prints it. */
++export interface DockerContainer {
++  readonly id: string;
++  readonly name: string;
++  readonly image: string;
++  readonly imageId: string;
++  /** Names of the volumes it mounts and the networks it joins. */
++  readonly volumes: ReadonlyArray<string>;
++  readonly networks: ReadonlyArray<string>;
++  /** Kubernetes runs its own containers here; Docker is not what manages them. */
++  readonly kubernetes: boolean;
++  readonly project: string;
++  readonly service: string;
++  /** The folder Compose was run from. Empty for a container Compose did not start. */
++  readonly folder: string;
++  /** Full paths of the Compose files it came from, split by commas. */
++  readonly configFiles: string;
++  readonly status: string;
++  readonly exitCode: number;
++  /** Why Docker could not start it. Its logs don't have this. */
++  readonly error: string;
++  readonly outOfMemory: boolean;
++  readonly health: string;
++  /** Host ports, each with the container port behind it. */
++  readonly ports: ReadonlyArray<{ readonly host: number; readonly container: number }>;
++}
++
++export interface DockerStack {
++  readonly key: string;
++  /** Empty for containers Compose did not start. */
++  readonly name: string;
++  readonly folder: string;
++  readonly containers: ReadonlyArray<DockerContainer>;
++}
++
++export type DockerAction = "start" | "stop" | "restart" | "unpause";
++export type StackAction = Exclude<DockerAction, "unpause">;
++export type PendingAction = DockerAction | "delete";
++
++const label = (name: string) => `{{json (index .Config.Labels "com.docker.compose.${name}")}}`;
++const FORMAT = [
++  // Not .Id: that name makes Docker fail for every container that has no health check.
++  '{"id":{{json .ID}}',
++  '"name":{{json .Name}}',
++  '"image":{{json .Config.Image}}',
++  '"imageId":{{json .Image}}',
++  // Each list ends in an empty name, so the commas come out right.
++  '"volumes":[{{range .Mounts}}{{if eq .Type "volume"}}{{json .Name}},{{end}}{{end}}""]',
++  '"networks":[{{range $name, $_ := .NetworkSettings.Networks}}{{json $name}},{{end}}""]',
++  `"project":${label("project")}`,
++  `"service":${label("service")}`,
++  `"folder":${label("project.working_dir")}`,
++  `"configFiles":${label("project.config_files")}`,
++  '"status":{{json .State.Status}}',
++  '"exitCode":{{.State.ExitCode}}',
++  '"error":{{json .State.Error}}',
++  '"outOfMemory":{{.State.OOMKilled}}',
++  '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}}',
++  '"ports":{{json .NetworkSettings.Ports}}}',
++].join(",");
++
++// A server started from the Dock may not have these on its PATH.
++export const DOCKER_PATH =
++  'PATH="$PATH":/usr/local/bin:/opt/homebrew/bin:~/.orbstack/bin:~/.docker/bin';
++
++export const LIST_COMMAND = `${DOCKER_PATH}
++if ids=$(docker ps -aq --no-trunc)
++then [ -z "$ids" ] || docker inspect --type container --format '${FORMAT}' $ids
++else (exit $?)
++fi`;
++
++/** A container can disappear between the two commands, which is no reason to fail the list. */
++export function listSucceeded(output: string, exitCode: number): boolean {
++  if (exitCode === 0) return true;
++  const errors = output
++    .split(/\r*\n/)
++    .filter((line) => /\berror\b|^template/i.test(line) && !line.startsWith("{"));
++  return errors.length > 0 && errors.every((line) => /no such (container|object)/i.test(line));
++}
++
++const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
++const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
++
++/** These end up in a shell, so anything that is not a plain id or name is refused. */
++export function actionCommand(action: DockerAction, id: string): string | null {
++  return CONTAINER_ID.test(id) ? `${DOCKER_PATH}; docker ${action} ${id}` : null;
++}
++
++const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]*$/;
++
++/**
++ * Compose rather than plain Docker: it starts databases before what needs them. It finds the stack
++ * by its containers, so the Compose file may be gone. The script is too long to type into a
++ * terminal; pass it through the environment.
++ */
++export function stackScript(action: StackAction, project: string): string | null {
++  if (!COMPOSE_PROJECT.test(project)) return null;
++  // Compose reads a file it finds in the current folder or named by these.
++  const setup = `${DOCKER_PATH}
++cd /; unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES`;
++  const compose = `docker compose --ansi never -p ${project} ${action}`;
++  if (action !== "start")
++    return `${setup}
++${compose}`;
++  // One service that can't start makes Compose give up on the rest, so those are tried one by one.
++  return `${setup}
++snap() {
++  docker ps -aq --filter label=com.docker.compose.project=${project} | xargs docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}} {{.State.StartedAt}}'
++}
++before=$(snap)
++${compose} || (
++  code=0
++  set -f
++  for service in $(snap | grep -Fx "$before" | grep ' false ' | cut -d' ' -f1 | sort -u)
++  do ${compose} -- "$service" || code=1
++  done
++  exit $code
++)`;
++}
++
++export function logsCommand(name: string): string | null {
++  return CONTAINER_NAME.test(name) ? `docker logs -f --tail 200 ${name}` : null;
++}
++
++export function shellCommand(name: string): string | null {
++  return CONTAINER_NAME.test(name)
++    ? `docker exec -it ${name} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`
++    : null;
++}
++
++type PortBindings = Record<string, ReadonlyArray<{ HostPort?: string }> | null> | null;
++
++function parsePorts(bindings: PortBindings): DockerContainer["ports"] {
++  // The same port is listed for IPv4 and IPv6.
++  const ports = new Map<number, number>();
++  for (const [target, hosts] of Object.entries(bindings ?? {})) {
++    if (!target.endsWith("/tcp")) continue;
++    for (const { HostPort } of hosts ?? []) {
++      const host = Number(HostPort);
++      if (host > 0) ports.set(host, Number.parseInt(target, 10));
++    }
++  }
++  return [...ports]
++    .map(([host, container]) => ({ host, container }))
++    .toSorted((left, right) => left.host - right.host);
++}
++
++export function parseContainers(output: string): ReadonlyArray<DockerContainer> {
++  return output.split(/\r*\n/).flatMap((line) => {
++    // Docker prints warnings between the containers.
++    if (!line.startsWith('{"id":')) return [];
++    try {
++      const raw = JSON.parse(line) as DockerContainer & { ports: PortBindings };
++      const name = raw.name.replace(/^\//, "");
++      return [
++        {
++          ...raw,
++          name,
++          kubernetes: name.startsWith("k8s_"),
++          volumes: raw.volumes.filter(Boolean),
++          networks: raw.networks.filter(Boolean),
++          ports: parsePorts(raw.ports as PortBindings),
++        },
++      ];
++    } catch {
++      return [];
++    }
++  });
++}
++
++/** macOS reports /tmp and /var with or without /private. */
++export const comparablePath = (path: string) =>
++  path.replace(/^\/private(?=\/)/, "").replace(/\/+$/, "");
++
++export function isInside(folder: string, root: string): boolean {
++  if (folder === "" || root === "") return false;
++  const parent = comparablePath(root);
++  const child = comparablePath(folder);
++  return child === parent || child.startsWith(`${parent}/`);
++}
++
++export function isRunning({ status }: DockerContainer): boolean {
++  return status === "running" || status === "restarting" || status === "paused";
++}
++
++export type ContainerState =
++  | "starting"
++  | "healthy"
++  | "unhealthy"
++  | "running"
++  | "restarting"
++  | "paused"
++  | "created"
++  | "stopped"
++  | "out-of-memory"
++  | "exited"
++  | "start-failed";
++
++// 130, 137 and 143 are how a program ends when it is told to stop. Docker records 255 for a
++// container that was running when Docker itself quit.
++const STOPPED_EXIT_CODES = new Set([0, 130, 137, 143, 255]);
++
++export function containerState(container: DockerContainer): ContainerState {
++  const { status, health, exitCode } = container;
++  if (status === "running") {
++    if (health === "healthy" || health === "unhealthy" || health === "starting") return health;
++    return "running";
++  }
++  if (status === "restarting" || status === "paused") return status;
++  if (container.error !== "") return "start-failed";
++  if (status === "created") return "created";
++  if (container.outOfMemory) return "out-of-memory";
++  return STOPPED_EXIT_CODES.has(exitCode) ? "stopped" : "exited";
++}
++
++export function hasFailed(container: DockerContainer): boolean {
++  const state = containerState(container);
++  return state === "start-failed" || state === "out-of-memory" || state === "exited";
++}
++
++/** Whether starting the whole stack would do anything. A finished one-off job doesn't count. */
++export function hasStartable({ containers }: DockerStack): boolean {
++  return containers.some(
++    (container) =>
++      !isRunning(container) &&
++      !(container.status === "exited" && container.exitCode === 0 && container.error === ""),
++  );
++}
++
++/** Docker wraps the reason in the name of every layer it passed through. */
++export function startErrorReason(error: string): string {
++  const layers =
++    /^(failed to create task for container|failed to create shim task|OCI runtime create failed|runc create failed|unable to start container process|error during container init|Error response from daemon): /;
++  let reason = error.trim();
++  while (layers.test(reason)) reason = reason.replace(layers, "");
++  // Two long paths and a guess hide the part that matters.
++  const mount =
++    /^error mounting "(?:[^"]*\/)?([^"/]+)\/?" to rootfs at .*?(not a directory|no such file or directory|permission denied|is a directory)/s.exec(
++      reason,
++    );
++  return mount ? `error mounting ${mount[1]}: ${mount[2]}` : reason;
++}
++
++// Opening one of these in a browser shows an error at best.
++const DATABASE_PORTS = new Set([
++  1433, 1521, 3306, 5432, 5672, 6379, 6432, 9042, 9092, 11211, 27017, 27018, 27019,
++]);
++
++export function opensInBrowser(port: DockerContainer["ports"][number]): boolean {
++  return !DATABASE_PORTS.has(port.container);
++}
++
++/** What a row is called: its service, unless the stack runs that service more than once. */
++export function containerTitle(container: DockerContainer, stack: DockerStack): string {
++  const { service } = container;
++  if (service === "") return container.name;
++  const sharesName = stack.containers.some(
++    (other) => other.service === service && other.id !== container.id,
++  );
++  return sharesName ? container.name : service;
++}
++
++const rank = (container: DockerContainer) =>
++  hasFailed(container) ? 0 : isRunning(container) ? 1 : 2;
++
++/** The thread whose worktree a stack was started from. */
++export function stackThread<A extends { readonly worktreePath: string | null }>(
++  stack: DockerStack,
++  threads: ReadonlyArray<A>,
++): A | null {
++  return threads.find(({ worktreePath }) => isInside(stack.folder, worktreePath ?? "")) ?? null;
++}
++
++/** T3 Code names a worktree's folder, and Compose the stack after it, by an id nobody knows. */
++export function hasGeneratedName({ name }: DockerStack): boolean {
++  return /^t3-[0-9a-f]{8}(-|$)/.test(name);
++}
++
++/** The end of a path, which is what tells folders apart. */
++export function shortFolder(folder: string): string {
++  return folder.split("/").filter(Boolean).slice(-2).join("/");
++}
++
++/** Splits stacks by whether they were started from this workspace, not by name: names repeat. */
++export function groupStacks(
++  containers: ReadonlyArray<DockerContainer>,
++  workspaceRoot: string,
++): { readonly workspace: ReadonlyArray<DockerStack>; readonly other: ReadonlyArray<DockerStack> } {
++  const groups = new Map<string, Array<DockerContainer>>();
++  for (const container of containers) {
++    const { project, folder } = container;
++    const key = project === "" ? "" : JSON.stringify([project, folder]);
++    const group = groups.get(key);
++    if (group) group.push(container);
++    else groups.set(key, [container]);
++  }
++  const stacks = [...groups]
++    .map(([key, members]) => ({
++      key,
++      name: members[0]!.project,
++      folder: members[0]!.folder,
++      containers: members.toSorted(
++        (left, right) =>
++          rank(left) - rank(right) ||
++          (left.service || left.name).localeCompare(right.service || right.name),
++      ),
++    }))
++    // Running stacks first, containers without a stack last.
++    .toSorted(
++      (left, right) =>
++        Number(left.name === "") - Number(right.name === "") ||
++        Number(right.containers.some(isRunning)) - Number(left.containers.some(isRunning)) ||
++        left.name.localeCompare(right.name),
++    );
++  return {
++    workspace: stacks.filter(({ folder }) => isInside(folder, workspaceRoot)),
++    other: stacks.filter(({ folder }) => !isInside(folder, workspaceRoot)),
++  };
++}
+diff --git a/apps/web/src/components/docker/dockerResources.test.ts b/apps/web/src/components/docker/dockerResources.test.ts
+new file mode 100644
+index 00000000..15150767
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerResources.test.ts
+@@ -0,0 +1,102 @@
++import { expect, it } from "vite-plus/test";
++
++import type { DockerContainer } from "./dockerContainers";
++import {
++  canDelete,
++  deleteScript,
++  formatBytes,
++  groupResources,
++  parseResources,
++  sizeInBytes,
++} from "./dockerResources";
++
++const container = (over: Partial<DockerContainer>): DockerContainer => ({
++  id: "c1",
++  name: "shop-db-1",
++  image: "postgres",
++  imageId: "sha256:aa",
++  volumes: ["shop-data"],
++  networks: ["shop_default"],
++  kubernetes: false,
++  project: "shop",
++  service: "db",
++  folder: "/work/shop",
++  configFiles: "",
++  status: "exited",
++  exitCode: 0,
++  error: "",
++  outOfMemory: false,
++  health: "",
++  ports: [],
++  ...over,
++});
++const own = container({});
++const lines = (...items: object[]) => items.map((item) => JSON.stringify(item)).join("\r\n");
++
++it("sorts volumes by who uses them, biggest first, and counts stopped containers as users", () => {
++  const { items } = parseResources(
++    "volume",
++    lines(
++      { name: "shop-data", labels: "", size: "5MB" },
++      { name: "shop-old", labels: "a=b,com.docker.compose.project=shop", size: "1kB" },
++      { name: "a".repeat(64), labels: "com.docker.volume.anonymous=", size: "2kB" },
++      { name: "gone_data", labels: "com.docker.compose.project=gone", size: "1.5GB" },
++      { name: "k8s-data", labels: "", size: "0B" },
++    ),
++    [own, container({ id: "c2", kubernetes: true, volumes: ["k8s-data"] })],
++  );
++  const groups = groupResources(items, [own]);
++  expect(groups.workspace.map(({ id }) => id)).toEqual(["shop-data", "shop-old"]);
++  expect(groups.workspace.map(canDelete)).toEqual([false, true]);
++  expect(groups.elsewhere.map(({ id }) => id)).toEqual(["k8s-data"]);
++  expect(groups.unused.map(({ name }) => name)).toEqual(["gone_data", ""]);
++});
++
++it("deletes a tagged image by its tag and an untagged one by its id", () => {
++  const { items } = parseResources(
++    "image",
++    lines(
++      { ID: "sha256:aa", Repository: "postgres", Tag: "17", Size: "1GB" },
++      { ID: "sha256:bb", Repository: "<none>", Tag: "<none>", Size: "1GB" },
++    ),
++    [own],
++  );
++  expect(items.map(({ id }) => id)).toEqual(["postgres:17", "sha256:bb"]);
++  expect(items.map(canDelete)).toEqual([false, true]);
++});
++
++it("never offers to delete Docker's own networks", () => {
++  const { items } = parseResources("network", lines({ ID: "ab", Name: "bridge", Labels: "" }), []);
++  expect(items.map(canDelete)).toEqual([false]);
++});
++
++it("reads builds and the size of their cache", () => {
++  const output = lines(
++    { ref: "orbstack/orbstack/abc1", name: "web", created_at: "2026-12-10", status: "Error" },
++    { Type: "Images", Size: "9GB" },
++    { Type: "Build Cache", Size: "90.3GB" },
++  );
++  expect(parseResources("build", output, [])).toMatchObject({
++    items: [{ id: "abc1", name: "web", failed: true }],
++    cacheSize: "90.3GB",
++  });
++});
++
++it("deletes only plain names, and only of its own kind", () => {
++  expect(deleteScript("volume", ["shop-data", "b"])).toMatch(/docker volume rm shop-data b$/);
++  expect(deleteScript("image", ["localhost:5000/a/b:1.0"])).toMatch(/image rm localhost/);
++  expect(deleteScript("container", ["a".repeat(64)])).not.toMatch(/ -[a-z]*[fv]/);
++  expect(deleteScript("volume", [])).toBeNull();
++  for (const id of ["a; rm -rf /", "-f", "$(x)", "a b"]) {
++    for (const kind of ["container", "volume", "image", "network", "build"] as const) {
++      expect(deleteScript(kind, ["abcdefabcdef", id])).toBeNull();
++    }
++  }
++});
++
++it("adds sizes up", () => {
++  expect(sizeInBytes("19.84kB")).toBeCloseTo(19840);
++  expect(sizeInBytes("N/A")).toBe(0);
++  expect(formatBytes(41.48e9)).toBe("41.5 GB");
++  expect(formatBytes(0)).toBe("0 B");
++});
+diff --git a/apps/web/src/components/docker/dockerResources.ts b/apps/web/src/components/docker/dockerResources.ts
+new file mode 100644
+index 00000000..37cea7cd
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerResources.ts
+@@ -0,0 +1,196 @@
++import { DOCKER_PATH, type DockerContainer } from "./dockerContainers";
++
++export type ResourceKind = "volume" | "image" | "network" | "build";
++
++export interface DockerResource {
++  /** What Docker deletes it by. */
++  readonly id: string;
++  /** Empty when nobody named it. */
++  readonly name: string;
++  readonly size: string;
++  readonly project: string;
++  /** Containers that use it, running or not. Docker refuses to delete it until they are gone. */
++  readonly usedBy: ReadonlyArray<DockerContainer>;
++  /** Docker's own networks, which can't be deleted. */
++  readonly builtIn: boolean;
++  readonly createdAt: string;
++  readonly failed: boolean;
++}
++
++export interface ResourceList {
++  readonly items: ReadonlyArray<DockerResource>;
++  /** Only with builds: what they left behind to make the next one faster. */
++  readonly cacheSize: string;
++}
++
++const LIST: Record<ResourceKind, string> = {
++  // Slower than "volume ls", but the only one that knows sizes.
++  volume:
++    'docker system df -v --format \'{{range .Volumes}}{"name":{{json .Name}},"labels":{{json .Labels}},"size":{{json .Size}}}{{println}}{{end}}\'',
++  image: "docker image ls --no-trunc --format '{{json .}}'",
++  network: "docker network ls --no-trunc --format '{{json .}}'",
++  build:
++    "docker buildx history ls --no-trunc --format '{{json .}}' && docker system df --format '{{json .}}'",
++};
++
++export const resourceListScript = (kind: ResourceKind) => `${DOCKER_PATH}\n${LIST[kind]}`;
++
++const BUILT_IN_NETWORKS = new Set(["bridge", "host", "none"]);
++const projectLabel = (labels: string) =>
++  /(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(labels)?.[1] ?? "";
++
++function parseLine(
++  kind: ResourceKind,
++  raw: Record<string, string>,
++  containers: ReadonlyArray<DockerContainer>,
++): DockerResource | null {
++  const base = {
++    size: "",
++    project: "",
++    usedBy: [],
++    builtIn: false,
++    createdAt: "",
++    failed: false,
++  };
++  if (kind === "volume") {
++    const id = raw.name!;
++    return {
++      ...base,
++      id,
++      name: /^[0-9a-f]{64}$/.test(id) ? "" : id,
++      size: raw.size!,
++      project: projectLabel(raw.labels!),
++      usedBy: containers.filter(({ volumes }) => volumes.includes(id)),
++    };
++  }
++  if (kind === "image") {
++    const { ID, Repository, Tag, Size } = raw;
++    const tagged = Repository !== "<none>" && Tag !== "<none>";
++    const name = tagged ? `${Repository}:${Tag}` : "";
++    return {
++      ...base,
++      // An image can have several tags. Deleting by tag leaves the others alone.
++      id: tagged ? name : ID!,
++      name,
++      size: Size!,
++      usedBy: containers.filter(({ imageId }) => imageId === ID),
++    };
++  }
++  if (kind === "network") {
++    const name = raw.Name!;
++    return {
++      ...base,
++      id: raw.ID!,
++      name,
++      project: projectLabel(raw.Labels!),
++      usedBy: containers.filter(({ networks }) => networks.includes(name)),
++      builtIn: BUILT_IN_NETWORKS.has(name),
++    };
++  }
++  if (raw.ref === undefined) return null;
++  return {
++    ...base,
++    // The rest of it names the builder, which "rm" and "logs" don't accept.
++    id: raw.ref.split("/").at(-1)!,
++    name: raw.name ?? "",
++    createdAt: raw.created_at ?? "",
++    failed: raw.status === "Error",
++  };
++}
++
++export function parseResources(
++  kind: ResourceKind,
++  output: string,
++  containers: ReadonlyArray<DockerContainer>,
++): ResourceList {
++  const items: Array<DockerResource> = [];
++  let cacheSize = "";
++  for (const line of output.split(/\r*\n/)) {
++    if (!line.startsWith("{")) continue;
++    try {
++      const raw = JSON.parse(line) as Record<string, string>;
++      if (raw.Type === "Build Cache") cacheSize = raw.Size ?? "";
++      const item = parseLine(kind, raw, containers);
++      if (item) items.push(item);
++    } catch {
++      // A warning that happens to start like a line of the list.
++    }
++  }
++  return { items, cacheSize };
++}
++
++const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 };
++
++export function sizeInBytes(size: string): number {
++  const match = /^([\d.]+)\s*([kKMGT]?B)$/.exec(size);
++  return match ? Number(match[1]) * UNITS[match[2]!.toUpperCase()]! : 0;
++}
++
++export function formatBytes(bytes: number): string {
++  const [unit, factor] =
++    Object.entries(UNITS).findLast(([, value]) => bytes >= value) ?? (["B", 1] as const);
++  const value = bytes / factor;
++  return `${value >= 100 || unit === "B" ? Math.round(value) : value.toFixed(1)} ${unit}`;
++}
++
++export const canDelete = ({ usedBy, builtIn }: DockerResource) => usedBy.length === 0 && !builtIn;
++
++/** What belongs to this workspace, what other containers use, and what nothing uses. */
++export function groupResources(
++  items: ReadonlyArray<DockerResource>,
++  workspaceContainers: ReadonlyArray<DockerContainer>,
++) {
++  const ids = new Set(workspaceContainers.map(({ id }) => id));
++  const projects = new Set(workspaceContainers.map(({ project }) => project).filter(Boolean));
++  const groups = {
++    workspace: [] as Array<DockerResource>,
++    elsewhere: [] as Array<DockerResource>,
++    unused: [] as Array<DockerResource>,
++  };
++  const sorted = items.toSorted(
++    (left, right) =>
++      sizeInBytes(right.size) - sizeInBytes(left.size) ||
++      Number(left.name === "") - Number(right.name === "") ||
++      left.name.localeCompare(right.name),
++  );
++  for (const item of sorted) {
++    const own = projects.has(item.project) || item.usedBy.some(({ id }) => ids.has(id));
++    groups[own ? "workspace" : canDelete(item) ? "unused" : "elsewhere"].push(item);
++  }
++  return groups;
++}
++
++const DELETABLE: Record<ResourceKind | "container", RegExp> = {
++  container: /^[0-9a-f]{12,64}$/,
++  volume: /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/,
++  image: /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/,
++  network: /^[0-9a-f]{12,64}$/,
++  build: /^[a-z0-9]+$/,
++};
++
++const DELETE: Record<ResourceKind | "container", (ids: string) => string> = {
++  // Never "rm -f", which gives a database no time to save, and never "rm -v": volumes stay.
++  container: (ids) => `docker stop ${ids} && docker rm ${ids}`,
++  volume: (ids) => `docker volume rm ${ids}`,
++  image: (ids) => `docker image rm ${ids}`,
++  network: (ids) => `docker network rm ${ids}`,
++  build: (ids) => `docker buildx history rm ${ids}`,
++};
++
++/**
++ * Deletes exactly these and nothing else, unlike Docker's own "prune", which would also take what
++ * became unused after the user agreed. Null when one is not a plain name: this goes to a shell.
++ */
++export function deleteScript(
++  kind: ResourceKind | "container",
++  ids: ReadonlyArray<string>,
++): string | null {
++  if (ids.length === 0 || !ids.every((id) => DELETABLE[kind].test(id))) return null;
++  return `${DOCKER_PATH}\n${DELETE[kind](ids.join(" "))}`;
++}
++
++export const CLEAR_CACHE_SCRIPT = `${DOCKER_PATH}\ndocker buildx prune --all --force`;
++
++export function buildLogsCommand(id: string): string | null {
++  return DELETABLE.build.test(id) ? `docker buildx history logs ${id}` : null;
++}
+diff --git a/apps/web/src/components/docker/dockerShell.test.ts b/apps/web/src/components/docker/dockerShell.test.ts
+new file mode 100644
+index 00000000..0a1185d5
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerShell.test.ts
+@@ -0,0 +1,79 @@
++import { expect, it, vi } from "vite-plus/test";
++
++import { createDockerShell } from "./dockerShell";
++
++/** A terminal that answers each command the way /bin/sh does, or as `respond` says. */
++function fakeTerminal(respond?: (write: number) => "quit" | undefined) {
++  const opened: Array<Record<string, string>> = [];
++  const closed: string[] = [];
++  const listeners = new Map<string, (text: string, ended: boolean) => void>();
++  let writes = 0;
++  return {
++    opened,
++    closed,
++    writes: () => writes,
++    terminal: {
++      open: vi.fn(async (_id: string, env: Record<string, string>) => {
++        opened.push(env);
++        return null as string | null;
++      }),
++      write: async (id: string, data: string) => {
++        const listener = listeners.get(id)!;
++        // The terminal shows what was typed before it runs.
++        let text = `facelift-docker>${data}\n`;
++        listener(text, false);
++        writes += 1;
++        if (respond?.(writes) === "quit") {
++          listener(text, true);
++          return true;
++        }
++        const run = /FLB (\d+)#/.exec(data)![1];
++        text += `\r\nFLB${run}#\r\nanswer ${run}\r\r\n`;
++        listener(text, false);
++        listener(`${text}\r\nFLE${run}#7#\r\n`, false);
++        return true;
++      },
++      close: (id: string) => void closed.push(id),
++      watch: (id: string, listener: (text: string, ended: boolean) => void) => {
++        listeners.set(id, listener);
++        listener("facelift-docker>", false);
++        return () => listeners.delete(id);
++      },
++    },
++  };
++}
++
++it("runs commands in order in one shell that keeps no history", async () => {
++  const fake = fakeTerminal();
++  const shell = createDockerShell(fake.terminal);
++  const results = await Promise.all([shell.run("docker ps"), shell.run("docker ps")]);
++  expect(results).toEqual([
++    { ok: true, output: "answer 1", exitCode: 7 },
++    { ok: true, output: "answer 2", exitCode: 7 },
++  ]);
++  expect(fake.opened).toHaveLength(1);
++  expect(fake.opened[0]).toMatchObject({ HISTFILE: "/dev/null" });
++  shell.dispose();
++  expect(fake.closed).toHaveLength(1);
++});
++
++it("tries once more in a new shell when the first quits without running the command", async () => {
++  const fake = fakeTerminal((write) => (write === 1 ? "quit" : undefined));
++  const result = await createDockerShell(fake.terminal).run("docker stop abc");
++  expect(result).toMatchObject({ ok: true });
++  expect(fake.opened).toHaveLength(2);
++  expect(fake.closed).toHaveLength(1);
++});
++
++it("gives up after the second try and says why a terminal would not open", async () => {
++  const quits = fakeTerminal(() => "quit");
++  expect(await createDockerShell(quits.terminal).run("docker ps")).toMatchObject({ ok: false });
++  expect(quits.writes()).toBe(2);
++
++  const { terminal } = fakeTerminal();
++  terminal.open.mockResolvedValue("Folder is gone");
++  expect(await createDockerShell(terminal).run("docker ps")).toMatchObject({
++    ok: false,
++    reason: "Folder is gone",
++  });
++});
+diff --git a/apps/web/src/components/docker/dockerShell.ts b/apps/web/src/components/docker/dockerShell.ts
+new file mode 100644
+index 00000000..3b1c6773
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerShell.ts
+@@ -0,0 +1,151 @@
++import { randomUUID } from "../../lib/utils";
++import { FACELIFT_TERMINAL_PREFIX } from "../../state/hiddenTerminals";
++
++/**
++ * T3 Code's server cannot run a command and hand back its output, so this types commands into a
++ * terminal of its own, which every terminal list leaves out.
++ */
++const PROMPT = "facelift-docker>";
++
++const SHELL_ENV = {
++  // The user's own shell would run their startup files first.
++  T3CODE_TERMINAL_SHELL: "/bin/sh",
++  // Without this each command lands in the user's ~/.bash_history and pushes theirs out.
++  HISTFILE: "/dev/null",
++  PS1: PROMPT,
++  // Bash ends a shell nobody closed, such as after a reload, once it sits idle this many seconds.
++  TMOUT: "60",
++};
++
++const PROMPT_TIMEOUT_MS = 5_000;
++
++export interface DockerShellTerminal {
++  /** Null when it opened, else why it didn't. */
++  readonly open: (terminalId: string, env: Record<string, string>) => Promise<string | null>;
++  readonly write: (terminalId: string, data: string) => Promise<boolean>;
++  readonly close: (terminalId: string) => void;
++  /** Reports everything printed so far, right away and after each change. */
++  readonly watch: (
++    terminalId: string,
++    listener: (text: string, ended: boolean) => void,
++  ) => () => void;
++}
++
++export type DockerShellResult =
++  | { readonly ok: true; readonly output: string; readonly exitCode: number }
++  | {
++      readonly ok: false;
++      /** Null when the shell just didn't answer. */
++      readonly reason: string | null;
++      /** The command never began, so running it again cannot do anything twice. */
++      readonly neverRan: boolean;
++    };
++
++export interface DockerShell {
++  /** Commands run one after another. `env` names may be used in them. */
++  readonly run: (command: string, timeoutMs?: number) => Promise<DockerShellResult>;
++  readonly dispose: () => void;
++}
++
++export function createDockerShell(
++  terminal: DockerShellTerminal,
++  env: Record<string, string> = {},
++): DockerShell {
++  let current: { id: string; text: string; ended: boolean; unwatch: () => void } | null = null;
++  let disposed = false;
++  let runs = 0;
++  let queue: Promise<unknown> = Promise.resolve();
++  let onChange = () => {};
++
++  const close = () => {
++    if (!current) return;
++    const { id, unwatch } = current;
++    current = null;
++    unwatch();
++    terminal.close(id);
++  };
++
++  /** Null when the shell ended or the time ran out first. */
++  const waitFor = <A>(read: (text: string) => A | null, timeoutMs: number) =>
++    new Promise<A | null>((resolve) => {
++      const finish = (value: A | null) => {
++        clearTimeout(timer);
++        onChange = () => {};
++        resolve(value);
++      };
++      const timer = setTimeout(() => finish(null), timeoutMs);
++      onChange = () => {
++        const value = current === null ? null : read(current.text);
++        if (value !== null) finish(value);
++        else if (current === null || current.ended) finish(null);
++      };
++      onChange();
++    });
++
++  /** Null once a shell is ready, else what went wrong. */
++  const start = async (): Promise<DockerShellResult | null> => {
++    if (current?.ended) close();
++    if (current) return null;
++    const id = `${FACELIFT_TERMINAL_PREFIX}${randomUUID()}`;
++    const failure = await terminal.open(id, { ...SHELL_ENV, ...env });
++    if (failure !== null) return { ok: false, reason: failure, neverRan: true };
++    const session = { id, text: "", ended: false, unwatch: () => {} };
++    current = session;
++    session.unwatch = terminal.watch(id, (text, ended) => {
++      session.text = text;
++      session.ended = ended;
++      onChange();
++    });
++    // Input sent before the prompt can make the shell quit without running it.
++    const ready = await waitFor((text) => (text.includes(PROMPT) ? true : null), PROMPT_TIMEOUT_MS);
++    if (!disposed && ready) return null;
++    close();
++    return { ok: false, reason: null, neverRan: true };
++  };
++
++  const attempt = async (command: string, timeoutMs: number): Promise<DockerShellResult> => {
++    if (disposed) return { ok: false, reason: null, neverRan: true };
++    const problem = await start();
++    if (problem) return problem;
++    const run = ++runs;
++    // Printed in two halves, so the echo of the typed command is not taken for the output.
++    const begin = `FLB${run}#`;
++    const end = new RegExp(`\\r*\\nFLE${run}#(\\d+)#`);
++    const line = ` printf '\\n%s%s\\n' FLB ${run}#; { ${command}; } 2>&1; printf '\\n%s%s\\n' FLE "${run}#$?#"\r`;
++    const sent = await terminal.write(current!.id, line);
++    const result = !sent
++      ? null
++      : await waitFor((text) => {
++          const from = text.lastIndexOf(begin);
++          const match = from < 0 ? null : end.exec(text.slice(from));
++          return match === null
++            ? null
++            : {
++                ok: true as const,
++                output: text.slice(from + begin.length, from + match.index).trim(),
++                exitCode: Number(match[1]),
++              };
++        }, timeoutMs);
++    if (result !== null) return result;
++    const neverRan =
++      !(current?.text.includes(begin) ?? false) && (!sent || current?.ended === true);
++    close();
++    return { ok: false, reason: null, neverRan };
++  };
++
++  return {
++    run: (command, timeoutMs = 20_000) => {
++      const result = queue.then(async () => {
++        const first = await attempt(command, timeoutMs);
++        return first.ok || !first.neverRan || disposed ? first : attempt(command, timeoutMs);
++      });
++      queue = result;
++      return result;
++    },
++    dispose: () => {
++      disposed = true;
++      close();
++      onChange();
++    },
++  };
++}
+diff --git a/apps/web/src/components/docker/useDocker.ts b/apps/web/src/components/docker/useDocker.ts
+new file mode 100644
+index 00000000..8d465416
+--- /dev/null
++++ b/apps/web/src/components/docker/useDocker.ts
+@@ -0,0 +1,302 @@
++import { RegistryContext } from "@effect/atom-react";
++import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import {
++  isAtomCommandInterrupted,
++  squashAtomCommandFailure,
++} from "@t3tools/client-runtime/state/runtime";
++import { terminalOutputText } from "@t3tools/client-runtime/state/terminal";
++import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
++import { msg, useMessages } from "gt-react";
++import * as AsyncResult from "effect/reactivity/AsyncResult";
++import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { focusTerminal } from "../../lib/terminalFocus";
++import { useRightPanelStore } from "../../rightPanelStore";
++import { terminalEnvironment } from "../../state/terminal";
++import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
++import { stackedThreadToast, toastManager } from "../ui/toast";
++import {
++  actionCommand,
++  type DockerAction,
++  type DockerContainer,
++  type DockerStack,
++  LIST_COMMAND,
++  listSucceeded,
++  parseContainers,
++  type PendingAction,
++  type StackAction,
++  stackScript,
++  startErrorReason,
++} from "./dockerContainers";
++import { deleteScript } from "./dockerResources";
++import { createDockerShell, type DockerShell, type DockerShellTerminal } from "./dockerShell";
++
++const REFRESH_MS = 5_000;
++/** `docker stop` alone waits 10 seconds by default, and a Compose file can ask for more. */
++const ACTION_TIMEOUT_MS = 120_000;
++/** Compose waits for each health check before it starts what needs that service. */
++export const STACK_TIMEOUT_MS = 600_000;
++/** Wide enough that the shell never redraws a command it wraps. */
++const SHELL_SIZE = { cols: 1000, rows: 50 };
++
++export type DockerProblem =
++  | { readonly kind: "not-installed" }
++  | { readonly kind: "not-running" }
++  | { readonly kind: "failed"; readonly detail: string };
++
++export interface DockerState {
++  /** Null until the first answer. */
++  readonly containers: ReadonlyArray<DockerContainer> | null;
++  readonly problem: DockerProblem | null;
++}
++
++/** Docker says why first, then repeats which container it was. */
++function errorReason(output: string): string {
++  const lines = output.trim().split(/\r*\n/);
++  const line =
++    lines.find((text) => text.startsWith("Error response from daemon: ")) ?? lines.at(-1);
++  return startErrorReason(line ?? "");
++}
++
++/** Runs in a shell of its own. Null when it worked, else why not. */
++export async function runDockerScript(
++  terminal: DockerShellTerminal,
++  script: string,
++  timeoutMs: number,
++  m: ReturnType<typeof useMessages>,
++): Promise<string | null> {
++  // Through the environment: a terminal cuts off a typed line that is too long.
++  const shell = createDockerShell(terminal, { FACELIFT_DOCKER_SCRIPT: script });
++  const result = await shell.run('eval "$FACELIFT_DOCKER_SCRIPT"', timeoutMs);
++  shell.dispose();
++  if (!result.ok) return result.reason ?? m(msg("Docker did not answer."));
++  return result.exitCode === 0 ? null : errorReason(result.output);
++}
++
++export function dockerProblem(output: string, exitCode: number): DockerProblem {
++  if (exitCode === 127) return { kind: "not-installed" };
++  if (/cannot connect|failed to connect|is the docker daemon running/i.test(output)) {
++    return { kind: "not-running" };
++  }
++  return { kind: "failed", detail: errorReason(output) };
++}
++
++export function useDockerTerminal(threadRef: ScopedThreadRef) {
++  const m = useMessages();
++  const registry = useContext(RegistryContext);
++  const actions = useThreadTerminalActions(threadRef);
++  const terminal: DockerShellTerminal = {
++    open: async (terminalId, env) => {
++      const launched = actions.launchTerminal({
++        place: () => {},
++        terminalId,
++        extraEnv: env,
++        size: SHELL_SIZE,
++      });
++      if (!launched) return m(msg("Terminals are not available here."));
++      const result = await launched.result;
++      if (result._tag === "Success") return null;
++      return (
++        (isAtomCommandInterrupted(result)
++          ? null
++          : thrownErrorMessage(squashAtomCommandFailure(result), m)) ??
++        m(msg("Could not open a terminal."))
++      );
++    },
++    write: async (terminalId, data) => {
++      const result = await actions.writeToTerminal(terminalId, data, () => {});
++      return result?._tag === "Success";
++    },
++    close: (terminalId) => actions.closeTerminalSession(terminalId),
++    watch: (terminalId, listener) =>
++      registry.subscribe(
++        terminalEnvironment.observe({
++          environmentId: threadRef.environmentId,
++          input: { threadId: threadRef.threadId, terminalId },
++        }),
++        (result) => {
++          if (AsyncResult.isFailure(result)) return listener("", true);
++          if (!AsyncResult.isSuccess(result) || result.value.version === 0) return;
++          const { status, output } = result.value;
++          listener(terminalOutputText(output), status !== "running" && status !== "starting");
++        },
++        { immediate: true },
++      ),
++  };
++  return { terminal, actions };
++}
++
++/**
++ * The machine's containers, kept current while `active`, and what can be done to them. Key the
++ * component by its thread: the shell belongs to one.
++ */
++export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
++  const m = useMessages();
++  const { terminal, actions } = useDockerTerminal(threadRef);
++  const [state, setState] = useState<DockerState>({ containers: null, problem: null });
++  const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(() => new Map());
++  const lastAnswer = useRef<string | null>(null);
++  const refreshNow = useRef<() => Promise<void>>(async () => {});
++
++  const openShell = useEffectEvent(() =>
++    createDockerShell(terminal, { FACELIFT_DOCKER_LIST: LIST_COMMAND }),
++  );
++  const load = useEffectEvent(async (shell: DockerShell, isCurrent: () => boolean) => {
++    const result = await shell.run('eval "$FACELIFT_DOCKER_LIST"');
++    if (!isCurrent()) return;
++    const answer = JSON.stringify(result);
++    // Most refreshes change nothing, so they render nothing.
++    if (answer === lastAnswer.current) return;
++    lastAnswer.current = answer;
++    if (!result.ok) {
++      const detail = result.reason ?? m(msg("Docker did not answer."));
++      setState({ containers: null, problem: { kind: "failed", detail } });
++    } else if (listSucceeded(result.output, result.exitCode)) {
++      setState({ containers: parseContainers(result.output), problem: null });
++    } else {
++      setState({ containers: null, problem: dockerProblem(result.output, result.exitCode) });
++    }
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows Docker on the server, which reports no changes of its own, for as long as the tab is shown.
++  useEffect(() => {
++    if (!active) return;
++    const shell = openShell();
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const refresh = async () => {
++      clearTimeout(timer);
++      await load(shell, () => !stopped);
++      clearTimeout(timer);
++      if (!stopped && document.visibilityState === "visible") {
++        timer = setTimeout(() => void refresh(), REFRESH_MS);
++      }
++    };
++    const onVisibilityChange = () => {
++      if (document.visibilityState === "visible") void refresh();
++      else clearTimeout(timer);
++    };
++    refreshNow.current = refresh;
++    void refresh();
++    document.addEventListener("visibilitychange", onVisibilityChange);
++    return () => {
++      stopped = true;
++      refreshNow.current = async () => {};
++      clearTimeout(timer);
++      document.removeEventListener("visibilitychange", onVisibilityChange);
++      shell.dispose();
++    };
++  }, [active]);
++
++  /** `key` is a container's id or a stack's key. */
++  const runPending = async (input: {
++    readonly key: string;
++    readonly action: PendingAction;
++    readonly failedTitle: string;
++    readonly script: string | null;
++    readonly timeoutMs: number;
++  }) => {
++    const { key, action, script } = input;
++    if (script === null || pending.has(key)) return;
++    setPending((current) => new Map(current).set(key, action));
++    // Not in the list's shell: a slow stop must not hold up the list or other actions, and it has
++    // to finish even if the tab closes.
++    const failure = await runDockerScript(terminal, script, input.timeoutMs, m);
++    if (failure !== null) {
++      toastManager.add(
++        stackedThreadToast({ type: "error", title: input.failedTitle, description: failure }),
++      );
++    }
++    await refreshNow.current();
++    setPending((current) => {
++      const next = new Map(current);
++      next.delete(key);
++      return next;
++    });
++  };
++
++  const runAction = (action: DockerAction, container: DockerContainer, title: string) => {
++    const failed = {
++      start: msg`Could not start ${{ title }}`,
++      stop: msg`Could not stop ${{ title }}`,
++      restart: msg`Could not restart ${{ title }}`,
++      unpause: msg`Could not resume ${{ title }}`,
++    };
++    void runPending({
++      key: container.id,
++      action,
++      failedTitle: m(failed[action]),
++      script: actionCommand(action, container.id),
++      timeoutMs: ACTION_TIMEOUT_MS,
++    });
++  };
++
++  const runStackAction = (action: StackAction, stack: DockerStack, title: string) => {
++    const failed = {
++      start: msg`Could not start everything in ${{ title }}`,
++      stop: msg`Could not stop everything in ${{ title }}`,
++      restart: msg`Could not restart everything in ${{ title }}`,
++    };
++    void runPending({
++      key: stack.key,
++      action,
++      failedTitle: m(failed[action]),
++      script: stackScript(action, stack.name),
++      timeoutMs: STACK_TIMEOUT_MS,
++    });
++  };
++
++  /** `key` is the container's id, or the stack's when all of its containers go. */
++  const deleteContainers = (
++    key: string,
++    containers: ReadonlyArray<DockerContainer>,
++    title: string,
++  ) =>
++    void runPending({
++      key,
++      action: "delete",
++      failedTitle: m(msg`Could not delete ${{ title }}`),
++      script: deleteScript(
++        "container",
++        containers.map(({ id }) => id),
++      ),
++      timeoutMs: STACK_TIMEOUT_MS,
++    });
++
++  /** Runs a command in a terminal tab the user keeps. */
++  const openInTerminal = async (command: string | null) => {
++    if (command === null) return;
++    const launched = actions.launchTerminal({
++      place: (terminalId) => useRightPanelStore.getState().openTerminal(threadRef, terminalId),
++    });
++    if (!launched) return;
++    const { terminalId } = launched;
++    focusTerminal(threadRef, terminalId);
++    if ((await launched.result)._tag !== "Success") return;
++    // Input sent before the prompt can make the shell quit without running it.
++    await new Promise<void>((resolve) => {
++      let unwatch = () => {};
++      const finish = () => {
++        clearTimeout(timer);
++        unwatch();
++        resolve();
++      };
++      const timer = setTimeout(finish, 5_000);
++      unwatch = terminal.watch(terminalId, (text, ended) => {
++        if (text.trim() !== "" || ended) setTimeout(finish, 100);
++      });
++    });
++    await actions.writeToTerminal(terminalId, projectScriptTerminalInput(command), () => {});
++  };
++
++  return {
++    state,
++    pending,
++    refresh: () => void refreshNow.current(),
++    runAction,
++    runStackAction,
++    deleteContainers,
++    openInTerminal: (command: string | null) => void openInTerminal(command),
++  };
++}
+diff --git a/apps/web/src/components/docker/useDockerResources.ts b/apps/web/src/components/docker/useDockerResources.ts
+new file mode 100644
+index 00000000..4e44e496
+--- /dev/null
++++ b/apps/web/src/components/docker/useDockerResources.ts
+@@ -0,0 +1,114 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { msg, useMessages } from "gt-react";
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { stackedThreadToast, toastManager } from "../ui/toast";
++import {
++  CLEAR_CACHE_SCRIPT,
++  deleteScript,
++  type ResourceKind,
++  resourceListScript,
++} from "./dockerResources";
++import { createDockerShell, type DockerShell } from "./dockerShell";
++import {
++  type DockerProblem,
++  dockerProblem,
++  runDockerScript,
++  STACK_TIMEOUT_MS,
++  useDockerTerminal,
++} from "./useDocker";
++
++/** Slower than the containers: these change less, and Docker takes seconds to add up sizes. */
++const REFRESH_MS = 30_000;
++/** The first look at a long build history can take most of this. */
++const LIST_TIMEOUT_MS = 60_000;
++/** Marks the build cache as being cleared, next to the ids of what is being deleted. */
++export const BUILD_CACHE = "build-cache";
++
++interface Answer {
++  /** Null until the first answer. */
++  readonly output: string | null;
++  readonly problem: DockerProblem | null;
++}
++const NO_ANSWER: Answer = { output: null, problem: null };
++
++/** One kind of thing Docker keeps, read while `kind` is set. Containers have their own hook. */
++export function useDockerResources(threadRef: ScopedThreadRef, kind: ResourceKind | null) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  // Kept per kind, so going back to a section shows it at once.
++  const [answers, setAnswers] = useState<Partial<Record<ResourceKind, Answer>>>({});
++  const [deleting, setDeleting] = useState<ReadonlySet<string>>(() => new Set());
++  const refreshNow = useRef<() => Promise<void>>(async () => {});
++
++  const openShell = useEffectEvent((shown: ResourceKind) =>
++    createDockerShell(terminal, { FACELIFT_DOCKER_LIST: resourceListScript(shown) }),
++  );
++  const load = useEffectEvent(
++    async (shell: DockerShell, shown: ResourceKind, isCurrent: () => boolean) => {
++      const result = await shell.run('eval "$FACELIFT_DOCKER_LIST"', LIST_TIMEOUT_MS);
++      if (!isCurrent()) return;
++      const answer: Answer = !result.ok
++        ? {
++            output: null,
++            problem: {
++              kind: "failed",
++              detail: result.reason ?? m(msg("Docker did not answer.")),
++            },
++          }
++        : result.exitCode === 0
++          ? { output: result.output, problem: null }
++          : { output: null, problem: dockerProblem(result.output, result.exitCode) };
++      setAnswers((current) => ({ ...current, [shown]: answer }));
++    },
++  );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows Docker on the server, which reports no changes of its own, for as long as the section is shown.
++  useEffect(() => {
++    if (kind === null) return;
++    const shell = openShell(kind);
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const refresh = async () => {
++      clearTimeout(timer);
++      await load(shell, kind, () => !stopped);
++      clearTimeout(timer);
++      if (!stopped) timer = setTimeout(() => void onTimer(), REFRESH_MS);
++    };
++    const onTimer = async () => {
++      if (document.visibilityState === "visible") await refresh();
++      else timer = setTimeout(() => void onTimer(), REFRESH_MS);
++    };
++    refreshNow.current = refresh;
++    void refresh();
++    return () => {
++      stopped = true;
++      refreshNow.current = async () => {};
++      clearTimeout(timer);
++      shell.dispose();
++    };
++  }, [kind]);
++
++  const run = async (ids: ReadonlyArray<string>, script: string | null, failedTitle: string) => {
++    if (script === null || ids.some((id) => deleting.has(id))) return;
++    setDeleting((current) => new Set([...current, ...ids]));
++    const failure = await runDockerScript(terminal, script, STACK_TIMEOUT_MS, m);
++    if (failure !== null) {
++      toastManager.add(
++        stackedThreadToast({ type: "error", title: failedTitle, description: failure }),
++      );
++    }
++    await refreshNow.current();
++    setDeleting((current) => new Set([...current].filter((id) => !ids.includes(id))));
++  };
++
++  return {
++    answer: (kind && answers[kind]) ?? NO_ANSWER,
++    deleting,
++    refresh: () => void refreshNow.current(),
++    remove: (shown: ResourceKind, ids: ReadonlyArray<string>, title: string) =>
++      void run(ids, deleteScript(shown, ids), m(msg`Could not delete ${{ title }}`)),
++    clearCache: () =>
++      void run([BUILD_CACHE], CLEAR_CACHE_SCRIPT, m(msg("Could not clear the build cache"))),
++  };
++}
+diff --git a/apps/web/src/lib/copyThreadReference.ts b/apps/web/src/lib/copyThreadReference.ts
+index b3f6267a..00929954 100644
+--- a/apps/web/src/lib/copyThreadReference.ts
++++ b/apps/web/src/lib/copyThreadReference.ts
+@@ -323,6 +323,7 @@ export function resolveActiveReferenceCopyTarget(
+       }
+       case "pull-requests":
+       case "subagents":
++      case "docker":
+       case "device":
+       case "terminal":
+       case "workflow-run":
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index ee6c6963..8cca22c7 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
+   "pull-request",
+   "pull-requests",
+   "subagents",
++  "docker",
+   "issue",
+   "thread",
+   "linked-thread",
+@@ -94,6 +95,7 @@ export type RightPanelSurface =
+     }
+   | { id: "pull-requests"; kind: "pull-requests" }
+   | { id: "subagents"; kind: "subagents" }
++  | { id: "docker"; kind: "docker" }
+   /**
+    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
+    * the reference lives in the id so several issues can stay open as peer tabs.
+@@ -362,6 +364,8 @@ const singletonSurface = (
+       return { id: "pull-requests", kind };
+     case "subagents":
+       return { id: "subagents", kind };
++    case "docker":
++      return { id: "docker", kind };
+     case "device":
+       return { id: "device", kind };
+   }
+diff --git a/apps/web/src/state/hiddenTerminals.ts b/apps/web/src/state/hiddenTerminals.ts
+new file mode 100644
+index 00000000..3d299089
+--- /dev/null
++++ b/apps/web/src/state/hiddenTerminals.ts
+@@ -0,0 +1,5 @@
++/** Terminals Facelift opens for itself. No terminal list, count or sidebar icon includes them. */
++export const FACELIFT_TERMINAL_PREFIX = "facelift-";
++
++export const isHiddenTerminal = (terminalId: string) =>
++  terminalId.startsWith(FACELIFT_TERMINAL_PREFIX);
+diff --git a/apps/web/src/state/terminalSessions.ts b/apps/web/src/state/terminalSessions.ts
+index 5486cb62..d18d0940 100644
+--- a/apps/web/src/state/terminalSessions.ts
++++ b/apps/web/src/state/terminalSessions.ts
+@@ -17,6 +17,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+ 
+ import { formatEnvironmentQueryError } from "./query";
++import { isHiddenTerminal } from "./hiddenTerminals";
+ import { terminalEnvironment } from "./terminal";
+ import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
+ import {
+@@ -76,7 +77,9 @@ function terminalMetadataIndex(metadata: ReadonlyArray<TerminalSummary>): Termin
+   let index = metadataIndexes.get(metadata);
+   if (!index) {
+     const compare = new Intl.Collator(undefined, { numeric: true }).compare;
+-    const all = metadata.toSorted((left, right) => compare(left.terminalId, right.terminalId));
++    const all = metadata
++      .filter(({ terminalId }) => !isHiddenTerminal(terminalId))
++      .toSorted((left, right) => compare(left.terminalId, right.terminalId));
+     const byThreadId = new Map<string, TerminalSummary[]>();
+     for (const summary of all) {
+       const group = byThreadId.get(summary.threadId);

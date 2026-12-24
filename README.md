@@ -32,6 +32,10 @@ Above the message box:
 
 - **Auto-continue on Pi threads:** when a usage limit stops a thread, it continues by itself after the reset. If the reset time isn't known, one click continues every thread that hit the same limit.
 
+In the right panel:
+
+- **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, and clean up volumes, images, builds and networks.
+
 The [frontend guide](./frontend) has the details and limitations of each.
 
 ## Install
