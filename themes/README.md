@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | 🧡 [**Cursor**](./cursor.json) | Warm off-black `#14120B` and paper-cream `#F7F7F4`, Cursor orange `#F54E00` accent, ink-colored send button | Calm, focused, a little bit literary | Both |
 | 💜 [**Teams**](./teams.json) | Purple header bar `#464775`, lavender bubbles, purple underline on the message box | Corporate flashbacks, now with type-checking | Light |
-| 🍆 [**Slack**](./slack.json) | Aubergine sidebar `#3F0E40`, blue selected row `#1164A3`, green send button `#007A5A` | Every thread is a huddle now | Light |
+| 🍆 [**Slack**](./slack.json) | Aubergine sidebar `#4E1F50`, lavender selected row `#F9EDFF`, green send button `#007A5A` | Every thread is a huddle now | Light |
 | 🎮 [**Discord**](./discord.json) | Charcoal `#313338`, blurple `#5865F2`, borderless filled message box, green switches | Gaming chat, but the raid is a refactor | Dark |
 | 📝 [**Notion**](./notion.json) | Warm ink `#37352F` on white, `#F7F7F5` sidebar, blue `#2383E2`, red inline-code chips, soft shadows | Your agent, but make it a doc | Light |
 | 🐙 [**GitHub**](./github.json) | Primer `#0D1117` / `#010409`, green merge-style send button, blue focus ring, monospace inline code | Feels like code review at 2am | Dark |

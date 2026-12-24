@@ -378,10 +378,10 @@ index 00000000..e1201207
 +}
 diff --git a/apps/web/src/themeLayouts/slack.css b/apps/web/src/themeLayouts/slack.css
 new file mode 100644
-index 00000000..48fcb65a
+index 00000000..10b6298f
 --- /dev/null
 +++ b/apps/web/src/themeLayouts/slack.css
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,184 @@
 +/* The Slack layout. Every rule hangs off an attribute that only the Slack layout sets. */
 +
 +/* Messages: one left-aligned column, with avatars in a gutter. */
@@ -453,6 +453,7 @@ index 00000000..48fcb65a
 +
 +/* Sidebar: threads read as channels, bold until you have read them. */
 +[data-slack-channel] {
++  color: var(--contrast-sidebar-muted-foreground);
 +  font-weight: 400;
 +}
 +
@@ -463,6 +464,7 @@ index 00000000..48fcb65a
 +}
 +
 +[data-slack-channel="unread"] {
++  color: var(--contrast-sidebar-foreground);
 +  font-weight: 700;
 +}
 +
