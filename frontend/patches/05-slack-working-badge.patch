@@ -1,0 +1,172 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index eb838e99..ec022aa1 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -480,6 +480,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+ import { observeResize } from "~/lib/observeResize";
+ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
++import { SlackWorkingBadge } from "../themeLayouts/SlackWorkingBadge";
+ import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
+ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
+ import { ChatRightPanel } from "./chat/ChatRightPanel";
+@@ -2271,6 +2272,13 @@ export default function ChatView(props: ChatViewProps) {
+     }
+   };
+   const onInterruptStable = useStableCallback(onInterrupt);
++  const stopFromBadge = () => {
++    if (composerRef.current?.requestStop() !== true) void onInterruptStable();
++  };
++  const workingInstanceId = activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId;
++  const workingProviderName =
++    providerInstanceEntries.find((entry) => entry.instanceId === workingInstanceId)?.displayName ??
++    null;
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
+   useEffect(
+     () => (embedded || poppedOut ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
+@@ -4476,6 +4484,16 @@ export default function ChatView(props: ChatViewProps) {
+                         : undefined
+                     }
+                   >
++                    {isWorking &&
++                    composerMounted &&
++                    !isDraftHeroState &&
++                    activePendingApproval === null &&
++                    activePendingUserInput === null ? (
++                      <SlackWorkingBadge
++                        name={workingProviderName}
++                        onStop={canInterruptRunningThread ? stopFromBadge : null}
++                      />
++                    ) : null}
+                     <ChildThreadApprovals
+                       threadRef={activeThreadRef}
+                       onOpenThread={onOpenRelatedThreadStable}
+diff --git a/apps/web/src/themeLayouts/SlackWorkingBadge.tsx b/apps/web/src/themeLayouts/SlackWorkingBadge.tsx
+new file mode 100644
+index 00000000..1716fba7
+--- /dev/null
++++ b/apps/web/src/themeLayouts/SlackWorkingBadge.tsx
+@@ -0,0 +1,40 @@
++import "./slackWorkingBadge.css";
++
++import { T, useGT, Var } from "gt-react";
++import { SquareIcon } from "lucide-react";
++
++import { useThemeLayout } from "./useThemeLayout";
++
++/** Slack's "is working…" badge above the message box, with Stop on hover. */
++export function SlackWorkingBadge(props: {
++  name: string | null;
++  /** Null while there is nothing you can stop. */
++  onStop: (() => void) | null;
++}) {
++  const gt = useGT();
++  if (useThemeLayout() !== "slack") return null;
++  const name = props.name ?? "T3 Code";
++  return (
++    <div data-slack-working="">
++      <span data-slack-working-dots="" aria-hidden>
++        <i />
++        <i />
++        <i />
++      </span>
++      <span className="min-w-0 truncate">
++        <T>
++          <Var>
++            <strong>{name}</strong>
++          </Var>{" "}
++          is working…
++        </T>
++      </span>
++      {props.onStop ? (
++        <button type="button" aria-label={gt`Stop ${{ name }}`} onClick={props.onStop}>
++          <SquareIcon aria-hidden className="size-2.5 fill-current" />
++          <T>Stop</T>
++        </button>
++      ) : null}
++    </div>
++  );
++}
+diff --git a/apps/web/src/themeLayouts/slackWorkingBadge.css b/apps/web/src/themeLayouts/slackWorkingBadge.css
+new file mode 100644
+index 00000000..411d4302
+--- /dev/null
++++ b/apps/web/src/themeLayouts/slackWorkingBadge.css
+@@ -0,0 +1,77 @@
++[data-slack-working] {
++  display: flex;
++  width: fit-content;
++  max-width: 100%;
++  height: 1.625rem;
++  align-items: center;
++  gap: 0.5rem;
++  margin-block-end: 0.375rem;
++  padding-inline: 0.625rem;
++  border: 1px solid var(--border);
++  border-radius: 999px;
++  background: var(--background);
++  color: var(--muted-foreground);
++  font-size: 0.75rem;
++}
++
++[data-slack-working] strong {
++  color: var(--foreground);
++  font-weight: 700;
++}
++
++[data-slack-working-dots] {
++  display: flex;
++  flex-shrink: 0;
++  gap: 0.1875rem;
++}
++
++[data-slack-working-dots] > i {
++  width: 0.25rem;
++  height: 0.25rem;
++  border-radius: 999px;
++  background: currentColor;
++}
++
++[data-slack-working] > button {
++  display: flex;
++  height: 100%;
++  flex-shrink: 0;
++  align-items: center;
++  gap: 0.25rem;
++  color: var(--destructive);
++  cursor: pointer;
++  font-weight: 700;
++}
++
++[data-slack-working] > button:hover {
++  text-decoration: underline;
++}
++
++/* Touch screens cannot hover, so there Stop always shows. */
++@media (hover: hover) and (pointer: fine) {
++  [data-slack-working]:not(:hover, :focus-within) > button {
++    position: absolute;
++    opacity: 0;
++    pointer-events: none;
++  }
++}
++
++@media (prefers-reduced-motion: no-preference) {
++  [data-slack-working-dots] > i {
++    animation: slack-working 1.2s steps(6) infinite;
++  }
++
++  [data-slack-working-dots] > i:nth-child(2) {
++    animation-delay: 0.2s;
++  }
++
++  [data-slack-working-dots] > i:nth-child(3) {
++    animation-delay: 0.4s;
++  }
++}
++
++@keyframes slack-working {
++  50% {
++    opacity: 0.25;
++  }
++}

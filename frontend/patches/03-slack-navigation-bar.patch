@@ -1,0 +1,339 @@
+diff --git a/apps/web/src/components/AppSidebarLayout.tsx b/apps/web/src/components/AppSidebarLayout.tsx
+index a1431069..b93e90e0 100644
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -18,7 +18,11 @@ import {
+   threadUndoClaimsShortcut,
+   undoLatestThreadAction,
+ } from "../hooks/showThreadUndoNotice";
+-import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
++import {
++  getLocalStorageItem,
++  removeLocalStorageItem,
++  setLocalStorageItem,
++} from "../hooks/useLocalStorage";
+ import {
+   isRichTextBoldShortcut,
+   isSidebarToggleShortcut,
+@@ -68,6 +72,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
+ import { resolveThreadRouteRef } from "../threadRoutes";
+ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
++import { useThemeLayout } from "../themeLayouts/useThemeLayout";
+ 
+ const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+ 
+@@ -420,6 +425,9 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+   );
+ }
+ 
++/** Also the width in slackNavBar.css. */
++const SLACK_NAV_BAR_WIDTH_REM = 4.25;
++
+ export function AppSidebarLayout({
+   children,
+   showSidebar = true,
+@@ -449,7 +457,11 @@ export function AppSidebarLayout({
+   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
+   const [brandWidth, setBrandWidth] = useState(0);
+   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
+-  const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
++  // Beside the thread list, whose own width is the one kept, so it is the same in every theme.
++  const navBarWidth =
++    useThemeLayout() === "slack" ? SLACK_NAV_BAR_WIDTH_REM * interfaceFontSize : 0;
++  const sidebarMinimumWidth =
++    resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize) + navBarWidth;
+   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
+   const resetSidebarWidth = () => {
+     try {
+@@ -459,6 +471,15 @@ export function AppSidebarLayout({
+     }
+     setSidebarWidth(resolveInitialThreadSidebarWidth(null));
+   };
++  const resizeSidebar = (width: number) => {
++    setSidebarWidth(width - navBarWidth);
++    if (navBarWidth === 0) return;
++    try {
++      setLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, width - navBarWidth, Schema.Finite);
++    } catch (error) {
++      console.error("Could not persist thread sidebar width.", error);
++    }
++  };
+   const isWindowFullscreen = useSyncExternalStore(
+     subscribeToWindowFullscreen,
+     readWindowFullscreen,
+@@ -469,7 +490,7 @@ export function AppSidebarLayout({
+       : {}
+   ) as CSSProperties;
+   const sidebarProviderStyle = {
+-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
++    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth + navBarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
+     ...windowControlsInsetStyle,
+   } as CSSProperties;
+@@ -501,7 +522,7 @@ export function AppSidebarLayout({
+                   nextWidth <= currentWidth ||
+                   wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
+                 storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+-                onResize: setSidebarWidth,
++                onResize: resizeSidebar,
+               }}
+               style={windowControlsInsetStyle}
+             >
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 7448d810..be206867 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -194,6 +194,7 @@ import {
+ import type { SidebarThreadSummary } from "../types";
+ import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
+ import { SLACK_SIDEBAR_ROW_LAYOUT } from "../themeLayouts/slackLayout";
++import { SlackNavBar } from "../themeLayouts/SlackNavBar";
+ import { useThemeLayout } from "../themeLayouts/useThemeLayout";
+ import { cn } from "~/lib/utils";
+ import {
+@@ -3768,6 +3769,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   return (
+     <SidebarFolderDrop>
+       <SidebarChromeHeader isElectron={isElectron} />
++      <SlackNavBar />
+       <SidebarContent
+         ref={sidebarContentRef}
+         className={cn(
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index f3f3e4d7..c614ae8c 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -46,6 +46,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
+ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+ import { observeResize } from "~/lib/observeResize";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { useThemeLayout } from "../../themeLayouts/useThemeLayout";
+ 
+ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
+   isElectron,
+@@ -245,6 +246,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+     select: (location) => isSidebarUtilityPage(location.pathname),
+   });
+   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
++  // The Slack layout has these links in its navigation bar.
++  const linksElsewhere = useThemeLayout() === "slack";
+   const pullRequestsSupported = usePullRequestsSupported();
+   const issuesSupported = useIssuesSupported();
+   const [hiddenEntries] = useHiddenNavigationEntries();
+@@ -284,7 +287,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+   return (
+     // Keep room for undo and updates at the minimum sidebar width.
+     <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
+-      {isOnUtilityPage ? (
++      {linksElsewhere ? null : isOnUtilityPage ? (
+         <SidebarMenuItem className="min-w-0 flex-1">
+           <SidebarMenuButton onClick={handleBackClick}>
+             <ArrowLeftIcon />
+diff --git a/apps/web/src/themeLayouts/SlackNavBar.tsx b/apps/web/src/themeLayouts/SlackNavBar.tsx
+new file mode 100644
+index 00000000..4418d20a
+--- /dev/null
++++ b/apps/web/src/themeLayouts/SlackNavBar.tsx
+@@ -0,0 +1,119 @@
++import "./slackNavBar.css";
++
++import { useAtomValue } from "@effect/atom-react";
++import { useLocation, useNavigate } from "@tanstack/react-router";
++import { useGT } from "gt-react";
++import { ChartNoAxesColumnIcon, HouseIcon, SettingsIcon, WorkflowIcon } from "lucide-react";
++import type { ReactNode } from "react";
++
++import { IssueGlyph } from "../components/issue/issuePresentation";
++import { readIssueListPreferences } from "../components/issue/issueListPreferences";
++import { PullRequestGlyph } from "../components/pullRequest/pullRequestIcons";
++import { readPullRequestListPreferences } from "../components/pullRequest/pullRequestListPreferences";
++import { isSidebarUtilityPage, useNavigateToMainApp } from "../components/sidebar/mainAppLocation";
++import { useSidebarMobile } from "../components/ui/sidebar";
++import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
++import { useHiddenNavigationEntries } from "../hooks/useHiddenNavigationEntries";
++import { useIssuesSupported, usePullRequestsSupported } from "../state/environments";
++import { hasMcpFailuresAtom } from "../state/presentation";
++import { useThemeLayout } from "./useThemeLayout";
++
++/** Slack's column of labelled icons. It takes over the page links from the sidebar's footer. */
++export function SlackNavBar() {
++  return useThemeLayout() === "slack" ? <NavBar /> : null;
++}
++
++function NavBar() {
++  const gt = useGT();
++  const navigate = useNavigate();
++  const navigateToMainApp = useNavigateToMainApp();
++  const pathname = useLocation({ select: (location) => location.pathname.replace(/\/$/, "") });
++  const { isMobile, setOpenMobile } = useSidebarMobile();
++  const [hiddenEntries] = useHiddenNavigationEntries();
++  const pullRequestsSupported = usePullRequestsSupported();
++  const issuesSupported = useIssuesSupported();
++  const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
++  const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
++  const open = (go: () => unknown) => () => {
++    if (isMobile) setOpenMobile(false);
++    void go();
++  };
++  const onUtilityPage = isSidebarUtilityPage(pathname);
++
++  return (
++    <nav data-slack-nav="" aria-label={gt`Pages`}>
++      <NavItem
++        icon={<HouseIcon />}
++        label={gt`Home`}
++        current={!onUtilityPage}
++        onClick={open(() => (onUtilityPage ? navigateToMainApp() : undefined))}
++      />
++      {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
++        <NavItem
++          icon={<PullRequestGlyph.pullRequest />}
++          label={gt({ context: "short navigation label for pull requests" })`PRs`}
++          name={gt`Pull requests`}
++          current={pathname === "/pull-requests"}
++          onClick={open(() =>
++            navigate({ to: "/pull-requests", search: readPullRequestListPreferences() }),
++          )}
++        />
++      ) : null}
++      {issuesSupported && !hiddenEntries.includes("issues") ? (
++        <NavItem
++          icon={<IssueGlyph.issue />}
++          label={gt({ context: "sidebar link to the list of issues" })`Issues`}
++          current={pathname === "/issues"}
++          onClick={open(() => navigate({ to: "/issues", search: readIssueListPreferences() }))}
++        />
++      ) : null}
++      {workflowsReachable ? (
++        <NavItem
++          icon={<WorkflowIcon />}
++          label={gt`Workflows`}
++          current={pathname === "/workflows"}
++          onClick={open(() => navigate({ to: "/workflows" }))}
++        />
++      ) : null}
++      {!hiddenEntries.includes("usage") ? (
++        <NavItem
++          icon={<ChartNoAxesColumnIcon />}
++          label={gt`Usage`}
++          onClick={open(() => navigate({ to: "/usage" }))}
++        />
++      ) : null}
++      <NavItem
++        icon={<SettingsIcon />}
++        label={gt`Settings`}
++        name={hasMcpFailures ? gt`Settings, an MCP server needs attention` : undefined}
++        alert={hasMcpFailures}
++        onClick={open(() => navigate({ to: "/settings" }))}
++      />
++    </nav>
++  );
++}
++
++function NavItem(props: {
++  icon: ReactNode;
++  label: string;
++  /** What screen readers say, when the label alone is too short. */
++  name?: string | undefined;
++  current?: boolean;
++  alert?: boolean;
++  onClick: () => void;
++}) {
++  return (
++    <button
++      type="button"
++      aria-label={props.name}
++      aria-current={props.current ? "page" : undefined}
++      onClick={props.onClick}
++    >
++      <span data-slack-nav-icon="">
++        {props.icon}
++        {props.alert ? <span data-slack-nav-alert="" /> : null}
++      </span>
++      <span className="max-w-full truncate">{props.label}</span>
++    </button>
++  );
++}
+diff --git a/apps/web/src/themeLayouts/slackNavBar.css b/apps/web/src/themeLayouts/slackNavBar.css
+new file mode 100644
+index 00000000..6d8da780
+--- /dev/null
++++ b/apps/web/src/themeLayouts/slackNavBar.css
+@@ -0,0 +1,76 @@
++/* Slack's navigation bar, below the title bar and beside everything else in the sidebar.
++   Its width is also SLACK_NAV_BAR_WIDTH_REM. */
++[data-slack-nav] {
++  position: absolute;
++  inset-block: var(--workspace-topbar-height) 0;
++  inset-inline-start: 0;
++  z-index: 2;
++  display: flex;
++  width: 4.25rem;
++  flex-direction: column;
++  align-items: center;
++  gap: 0.5rem;
++  overflow-y: auto;
++  padding: 0.375rem 0.25rem 0.75rem;
++  scrollbar-width: none;
++}
++
++[data-slack-nav] ~ * {
++  max-width: calc(100% - 4.25rem);
++  margin-inline-start: 4.25rem;
++}
++
++[data-slack-nav] > button {
++  display: flex;
++  width: 100%;
++  flex-shrink: 0;
++  flex-direction: column;
++  align-items: center;
++  gap: 0.125rem;
++  color: var(--contrast-sidebar-muted-foreground);
++  cursor: pointer;
++  font-size: 0.6875rem;
++  font-weight: 600;
++  outline: none;
++}
++
++[data-slack-nav] > button:last-child {
++  margin-block-start: auto;
++}
++
++[data-slack-nav] > button:is(:hover, [aria-current="page"]) {
++  color: var(--contrast-sidebar-foreground);
++}
++
++[data-slack-nav-icon] {
++  position: relative;
++  display: flex;
++  width: 2.25rem;
++  height: 2.25rem;
++  align-items: center;
++  justify-content: center;
++  border-radius: 0.5rem;
++}
++
++[data-slack-nav-icon] > svg {
++  width: 1.25rem;
++  height: 1.25rem;
++}
++
++[data-slack-nav] > button:is(:hover, [aria-current="page"]) > [data-slack-nav-icon] {
++  background: color-mix(in srgb, var(--contrast-sidebar-foreground) 16%, transparent);
++}
++
++[data-slack-nav] > button:focus-visible > [data-slack-nav-icon] {
++  box-shadow: 0 0 0 2px var(--ring);
++}
++
++[data-slack-nav-alert] {
++  position: absolute;
++  inset-block-start: 0.25rem;
++  inset-inline-end: 0.25rem;
++  width: 0.5rem;
++  height: 0.5rem;
++  border-radius: 999px;
++  background: var(--warning);
++}

@@ -1,0 +1,334 @@
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index 320585cc..42cdb28e 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -181,6 +181,7 @@ import {
+ } from "./timelineViewport";
+ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
+ import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
++import { firstNewRowId, useAwayPeriod } from "../../themeLayouts/newMessages";
+ import { SlackAuthorHeader } from "../../themeLayouts/SlackAuthorHeader";
+ import { parseSlackRowStarts, slackRowStarts } from "../../themeLayouts/slackLayout";
+ import { useThemeLayout } from "../../themeLayouts/useThemeLayout";
+@@ -780,6 +781,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   });
+   const rows = useStableRows(rawRows, listIdentityKey);
+   const themeLayout = useThemeLayout();
++  const awayPeriod = useAwayPeriod(routeThreadKey);
+   // A long turn can page its user message out; that thread opens at the end like any other.
+   const anchorLastUserMessage =
+     openAtLastUserMessage &&
+@@ -1493,6 +1495,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   const slackStarts = slackStartsKey === null ? null : parseSlackRowStarts(slackStartsKey);
+   const sharedState: TimelineRowSharedState = {
+     slackStarts,
++    newRowId: themeLayout === "slack" ? firstNewRowId(rows, awayPeriod, latestRun) : null,
+     pendingApprovals: pendingApprovalsByRequestId,
+     respondingRequestIds,
+     canOperateThread,
+diff --git a/apps/web/src/components/chat/ThreadVisitWatermark.tsx b/apps/web/src/components/chat/ThreadVisitWatermark.tsx
+index 591bece1..a2c26fef 100644
+--- a/apps/web/src/components/chat/ThreadVisitWatermark.tsx
++++ b/apps/web/src/components/chat/ThreadVisitWatermark.tsx
+@@ -13,6 +13,7 @@ import { useOwnerWindow } from "../../lib/ownerWindow";
+ import { useUiStateStore } from "../../uiStateStore";
+ import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+ import { threadOpens } from "~/state/threadOpens";
++import { useRecordAwayPeriod } from "../../themeLayouts/newMessages";
+ 
+ // A thread pop-out is viewed through its own window, so each window has its own tracker.
+ const threadVisitTrackers = new WeakMap<Window, ReturnType<typeof createThreadVisitTracker>>();
+@@ -65,6 +66,8 @@ function threadVisitTrackerFor(view: Window) {
+ // shell's updatedAt, which ticks while a run streams. The tracker subscribes to
+ // it outside React, so ChatView keeps reading the quiet shell.
+ export function ThreadVisitWatermark(props: { readonly threadRef: ScopedThreadRef }) {
++  // First, since the tracker replaces the last visit this reads.
++  useRecordAwayPeriod(props.threadRef);
+   useAtomMount(threadVisitTrackerFor(useOwnerWindow())(props.threadRef));
+   useThreadHtmlPreviewTheme(props.threadRef);
+   return null;
+diff --git a/apps/web/src/components/chat/timelineRowContext.ts b/apps/web/src/components/chat/timelineRowContext.ts
+index db7aa8b6..65af83df 100644
+--- a/apps/web/src/components/chat/timelineRowContext.ts
++++ b/apps/web/src/components/chat/timelineRowContext.ts
+@@ -49,6 +49,8 @@ export interface TurnItemSource {
+ export interface TimelineRowSharedState {
+   /** Rows that open an author or a day; only the Slack layout sets it. */
+   slackStarts?: SlackRowStarts | null;
++  /** The first row that arrived while you were away; only the Slack layout sets it. */
++  newRowId?: string | null;
+   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
+   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
+   canOperateThread: boolean;
+diff --git a/apps/web/src/themeLayouts/NewMessagesLine.tsx b/apps/web/src/themeLayouts/NewMessagesLine.tsx
+new file mode 100644
+index 00000000..85a1e4de
+--- /dev/null
++++ b/apps/web/src/themeLayouts/NewMessagesLine.tsx
+@@ -0,0 +1,15 @@
++import "./newMessagesLine.css";
++
++import { T, useGT } from "gt-react";
++
++/** Slack's red line above the first message that arrived while you were away. */
++export function NewMessagesLine() {
++  const gt = useGT();
++  return (
++    <div role="separator" aria-label={gt`New messages`} data-slack-new="">
++      <span aria-hidden>
++        <T context="label on the line above unread messages">New</T>
++      </span>
++    </div>
++  );
++}
+diff --git a/apps/web/src/themeLayouts/SlackAuthorHeader.tsx b/apps/web/src/themeLayouts/SlackAuthorHeader.tsx
+index e1201207..a02354aa 100644
+--- a/apps/web/src/themeLayouts/SlackAuthorHeader.tsx
++++ b/apps/web/src/themeLayouts/SlackAuthorHeader.tsx
+@@ -10,15 +10,17 @@ import { deriveProviderInstanceEntries } from "../providerInstances";
+ import { useEnvironmentProvidersIgnoringCheckedAt } from "../state/environments";
+ import { useNowMinute } from "../hooks/useNowMinute";
+ import { formatDayAwareTimestamp } from "../timestampFormat";
++import { NewMessagesLine } from "./NewMessagesLine";
+ import { timelineRowRunId } from "./slackLayout";
+ 
+ /** The date above the first row of each day, and the author above the first row of each author. */
+ export function SlackAuthorHeader({ row }: { row: TimelineRow }) {
+-  const starts = use(TimelineRowCtx).slackStarts;
++  const { slackStarts: starts, newRowId } = use(TimelineRowCtx);
+   if (!starts) return null;
+   return (
+     <>
+       {starts.days.has(row.id) && row.createdAt ? <DayDivider createdAt={row.createdAt} /> : null}
++      {newRowId === row.id ? <NewMessagesLine /> : null}
+       {!starts.authors.has(row.id) ? null : row.kind === "message" &&
+         row.message.role === "user" ? (
+         <UserHeader row={row} />
+diff --git a/apps/web/src/themeLayouts/newMessages.test.ts b/apps/web/src/themeLayouts/newMessages.test.ts
+new file mode 100644
+index 00000000..e5bc42f0
+--- /dev/null
++++ b/apps/web/src/themeLayouts/newMessages.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic";
++import { firstNewRowId, lastSeenAt } from "./newMessages";
++
++const at = (minute: number) => new Date(Date.UTC(2026, 11, 25, 10, minute)).toISOString();
++const ms = (minute: number) => Date.parse(at(minute));
++const row = (id: string, minute: number, kind: string, role?: "user" | "assistant", extra = {}) =>
++  ({
++    id,
++    kind,
++    createdAt: at(minute),
++    ...(role ? { message: { id, role, text: "hi", ...extra } } : {}),
++  }) as MessagesTimelineRow;
++
++const rows = [
++  row("ask", 1, "message", "user"),
++  row("work", 2, "work"),
++  row("answer", 5, "message", "assistant"),
++  row("meta", 6, "assistant-meta", "assistant"),
++];
++
++describe("firstNewRowId", () => {
++  it("marks the first row that arrived while away", () => {
++    expect(firstNewRowId(rows, { since: ms(3), until: ms(9) }, null)).toBe("answer");
++    expect(firstNewRowId(rows, { since: ms(1), until: ms(9) }, null)).toBe("work");
++  });
++
++  it("marks nothing when nothing arrived, or it arrived while watching", () => {
++    expect(firstNewRowId(rows, null, null)).toBeNull();
++    expect(firstNewRowId(rows, { since: ms(7), until: ms(9) }, { completedAt: at(6) })).toBeNull();
++    expect(firstNewRowId(rows, { since: ms(3), until: ms(4) }, null)).toBeNull();
++  });
++
++  it("marks the last answer when it only finished while away", () => {
++    expect(firstNewRowId(rows, { since: ms(5), until: ms(9) }, { completedAt: at(6) })).toBe(
++      "answer",
++    );
++  });
++
++  it("counts your own message from another device as having read what came before", () => {
++    const later = [...rows, row("phone", 7, "message", "user"), row("reply", 8, "work")];
++    expect(firstNewRowId(later, { since: ms(3), until: ms(9) }, null)).toBe("reply");
++    expect(firstNewRowId(later, { since: ms(3), until: ms(7) }, null)).toBeNull();
++  });
++
++  it("treats a message from another agent as new", () => {
++    const fromAgent = [...rows, row("agent", 7, "message", "user", { createdBy: "agent" })];
++    expect(firstNewRowId(fromAgent, { since: ms(6), until: ms(9) }, null)).toBe("agent");
++  });
++});
++
++it("knows when a thread was last seen", () => {
++  const seen = { lastVisitedAt: at(3), completedAt: at(2), leftAt: undefined };
++  expect(lastSeenAt(seen)).toBe(ms(3));
++  // Leaving is more exact than the saved visit, unless that is newer.
++  expect(lastSeenAt({ ...seen, leftAt: ms(4) })).toBe(ms(4));
++  expect(lastSeenAt({ ...seen, leftAt: ms(1) })).toBe(ms(3));
++  expect(lastSeenAt({ ...seen, lastVisitedAt: null, leftAt: ms(4) })).toBeNull();
++  // Marked as unread.
++  const unread = new Date(ms(5) - 1).toISOString();
++  expect(lastSeenAt({ lastVisitedAt: unread, completedAt: at(5), leftAt: ms(8) })).toBe(ms(5) - 1);
++});
+diff --git a/apps/web/src/themeLayouts/newMessages.ts b/apps/web/src/themeLayouts/newMessages.ts
+new file mode 100644
+index 00000000..5878ea03
+--- /dev/null
++++ b/apps/web/src/themeLayouts/newMessages.ts
+@@ -0,0 +1,129 @@
++import type {
++  TimelineLatestRun,
++  MessagesTimelineRow,
++} from "../components/chat/MessagesTimeline.logic";
++import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { toServerClock } from "@t3tools/client-runtime/clock";
++import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useEffect } from "react";
++import { create } from "zustand";
++
++import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
++import { useOwnerWindow } from "../lib/ownerWindow";
++import { readThreadShell, useQuietThreadShell } from "../state/entities";
++import { useThemeLayout } from "./useThemeLayout";
++
++/** The time you were away from a thread, in its server's milliseconds. */
++export interface AwayPeriod {
++  readonly since: number;
++  readonly until: number;
++}
++
++const useAwayPeriods = create<Record<string, AwayPeriod | null>>(() => ({}));
++
++// The saved visit trails a streaming run by up to a minute, so leaving is also noted here.
++const leftAtByThread = new Map<string, number>();
++
++/** When you last saw a thread, or null when you never have. */
++export function lastSeenAt(input: {
++  readonly lastVisitedAt: string | null | undefined;
++  readonly completedAt: string | null | undefined;
++  readonly leftAt: number | undefined;
++}): number | null {
++  const visitedAt = Date.parse(input.lastVisitedAt ?? "");
++  if (Number.isNaN(visitedAt)) return null;
++  // "Mark as unread" sets the visit to just before the latest run finished.
++  if (visitedAt === Date.parse(input.completedAt ?? "") - 1) return visitedAt;
++  return Math.max(visitedAt, input.leftAt ?? visitedAt);
++}
++
++/** Notes when you leave and return to a thread. Runs before the visit itself is saved. */
++export function useRecordAwayPeriod(threadRef: ScopedThreadRef) {
++  const view = useOwnerWindow();
++  const enabled = useThemeLayout() === "slack";
++  const threadKey = scopedThreadKey(threadRef);
++  const loaded = useQuietThreadShell(threadRef) !== null;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows window focus, and must read the last visit before the tracker's own effect replaces it
++  useEffect(() => {
++    const ref = parseScopedThreadKey(threadKey);
++    if (!enabled || !loaded || ref === null) return;
++    const now = () => toServerClock(ref.environmentId, Date.now());
++    let viewed = false;
++    let opened = false;
++    const update = () => {
++      const activity = getDocumentActivity(view);
++      const nextViewed = activity.visible && activity.focused;
++      if (nextViewed === viewed) return;
++      viewed = nextViewed;
++      if (!viewed) {
++        leftAtByThread.set(threadKey, now());
++        return;
++      }
++      const shell = readThreadShell(ref);
++      const since = lastSeenAt({
++        lastVisitedAt: shell?.lastVisitedAt,
++        completedAt: shell?.latestRun?.completedAt,
++        leftAt: leftAtByThread.get(threadKey),
++      });
++      const changed = shell !== null && since !== null && Date.parse(shell.updatedAt) > since;
++      // Coming back to the window with nothing new keeps the line you had.
++      if (changed || !opened) {
++        useAwayPeriods.setState({ [threadKey]: changed ? { since, until: now() } : null });
++      }
++      opened = true;
++    };
++    update();
++    const unsubscribe = subscribeDocumentActivity(update, view);
++    return () => {
++      unsubscribe();
++      if (viewed) leftAtByThread.set(threadKey, now());
++    };
++  }, [enabled, loaded, threadKey, view]);
++}
++
++export function useAwayPeriod(threadKey: string): AwayPeriod | null {
++  return useAwayPeriods((periods) => periods[threadKey] ?? null);
++}
++
++/** The first row that arrived while you were away. Rows that arrive as you watch never count. */
++export function firstNewRowId(
++  rows: ReadonlyArray<MessagesTimelineRow>,
++  away: AwayPeriod | null,
++  latestRun: Pick<TimelineLatestRun, "completedAt"> | null,
++): string | null {
++  if (away === null) return null;
++  const whileAway = (at: string | null, since: number) => {
++    const time = Date.parse(at ?? "");
++    return time > since && time <= away.until;
++  };
++  let since = away.since;
++  for (const row of rows) {
++    // You wrote this from somewhere else, so you had seen everything before it.
++    if (isOwnMessage(row) && whileAway(row.createdAt, since)) since = Date.parse(row.createdAt);
++  }
++  const first = rows.find(
++    (row) =>
++      row.kind !== "working" &&
++      row.kind !== "assistant-meta" &&
++      row.kind !== "worktree-setup" &&
++      !isOwnMessage(row) &&
++      whileAway(row.createdAt, since),
++  );
++  if (first) return first.id;
++  // The last answer began while you watched and finished after you left, or you marked it unread.
++  if (!whileAway(latestRun?.completedAt ?? null, since)) return null;
++  return (
++    rows.findLast((row) => row.kind === "message" && row.message.role === "assistant")?.id ?? null
++  );
++}
++
++function isOwnMessage(
++  row: MessagesTimelineRow,
++): row is Extract<MessagesTimelineRow, { kind: "message" }> {
++  return (
++    row.kind === "message" &&
++    row.message.role === "user" &&
++    resolveUserMessagePresentation(row.message).attribution === null
++  );
++}
+diff --git a/apps/web/src/themeLayouts/newMessagesLine.css b/apps/web/src/themeLayouts/newMessagesLine.css
+new file mode 100644
+index 00000000..05f5e148
+--- /dev/null
++++ b/apps/web/src/themeLayouts/newMessagesLine.css
+@@ -0,0 +1,18 @@
++[data-slack-new] {
++  display: flex;
++  align-items: center;
++  gap: 0.5rem;
++  margin-inline-start: -2.75rem;
++  padding-block-end: 0.5rem;
++  /* Keeps the message's hover color off the line. */
++  background: var(--background);
++  color: var(--destructive);
++  font-size: 0.75rem;
++  font-weight: 700;
++}
++
++[data-slack-new]::before {
++  content: "";
++  flex: 1;
++  border-block-start: 1px solid currentColor;
++}
