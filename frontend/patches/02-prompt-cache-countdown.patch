@@ -1,0 +1,493 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index eb838e99..85d27c2f 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -4870,6 +4870,10 @@ export default function ChatView(props: ChatViewProps) {
+                     model: activeUsageModel,
+                     sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+                     contextWindow: activeContextWindow,
++                    piSessionFile:
++                      activeProviderThread?.driver === "pi"
++                        ? (activeProviderThread.nativeThreadRef?.nativeId ?? null)
++                        : null,
+                   }}
+                   taskList={detailsTaskList}
+                 />
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index 9905562a..c8eb8a21 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -352,7 +352,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+           ) : null,
+           context:
+             visible.context && props.usage.contextWindow ? (
+-              <ThreadDetailsContext usage={props.usage.contextWindow} />
++              <ThreadDetailsContext
++                usage={props.usage.contextWindow}
++                environmentId={props.environmentId}
++                threadId={props.threadId}
++                piSessionFile={props.usage.piSessionFile}
++              />
+             ) : null,
+           machineLoad: visible.machineLoad ? (
+             <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 84ca899f..e4088e3c 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -1,6 +1,6 @@
+ import { useAtomValue } from "@effect/atom-react";
+ import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import type {
+   ServerProviderUsageWindow,
+@@ -44,6 +44,7 @@ import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+ import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+ import { formatContextWindowCompactionMessage } from "./compaction.logic";
+ import { contextTokenRows } from "./contextTokenRows";
++import { promptCacheCountdown } from "./promptCacheCountdown";
+ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
+@@ -54,6 +55,7 @@ import {
+   resolveThreadDetailsLimits,
+   resolveThreadHttpQuotas,
+ } from "./ThreadDetailsUsage.logic";
++import { usePiPromptCacheExpiry } from "./usePiPromptCacheExpiry";
+ 
+ const LegacyCollapsedLimitGroups = Schema.Array(Schema.String);
+ const isLegacyCollapsed = Schema.is(LegacyCollapsedLimitGroups);
+@@ -73,6 +75,8 @@ export interface ThreadDetailsUsageInput {
+   readonly model: string | null;
+   readonly sources: UsageLimitSourceSnapshots;
+   readonly contextWindow: ContextWindowSnapshot | null;
++  /** The Pi session behind the thread, whose prompt cache lifetime the server leaves out. */
++  readonly piSessionFile: string | null;
+ }
+ 
+ export type UsageTone = "error" | "warning" | null;
+@@ -93,7 +97,7 @@ export function ThreadDetailsUsage({
+   model,
+   sources,
+   cwd,
+-}: Omit<ThreadDetailsUsageInput, "contextWindow"> & {
++}: Omit<ThreadDetailsUsageInput, "contextWindow" | "piSessionFile"> & {
+   readonly environmentId: EnvironmentId;
+   readonly cwd: string | null;
+ }) {
+@@ -346,8 +350,31 @@ function UsageAccessRow({
+   );
+ }
+ 
++/** Its own component, so the minute tick redraws one row. */
++function PromptCacheRow({ expiresAt }: { readonly expiresAt: string | undefined }) {
++  const countdown = promptCacheCountdown(expiresAt, useNowMinute());
++  if (countdown === null) return null;
++  return (
++    <div className="flex h-6 items-center justify-between gap-3 px-2.5">
++      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- A personal patch, in English only. */}
++      <dt className="truncate text-muted-foreground">Prompt cache</dt>
++      <dd className="shrink-0 tabular-nums text-muted-foreground">{countdown}</dd>
++    </div>
++  );
++}
++
+ /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
+-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
++export function ThreadDetailsContext({
++  usage,
++  environmentId,
++  threadId,
++  piSessionFile,
++}: {
++  readonly usage: ContextWindowSnapshot;
++  readonly environmentId: EnvironmentId;
++  readonly threadId: ThreadId;
++  readonly piSessionFile: string | null;
++}) {
+   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
+   const used =
+     maxTokens !== null && usage.usedPercentage !== null
+@@ -369,6 +396,13 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+     true,
+     Schema.Boolean,
+   );
++  const reportedExpiry = usage.promptCacheExpiresAt;
++  const piExpiry = usePiPromptCacheExpiry({
++    environmentId,
++    threadId,
++    sessionFile: tokensOpen && reportedExpiry === undefined ? piSessionFile : null,
++    usageUpdatedAt: usage.updatedAt,
++  });
+   return (
+     <ThreadDetailsSection
+       headingId="thread-details-context-heading"
+@@ -435,6 +469,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+                 </dd>
+               </div>
+             ))}
++            <PromptCacheRow expiresAt={reportedExpiry ?? piExpiry} />
+           </dl>
+         </CollapsiblePanel>
+       </Collapsible>
+diff --git a/apps/web/src/components/chat/piPromptCache.test.ts b/apps/web/src/components/chat/piPromptCache.test.ts
+new file mode 100644
+index 00000000..b1fb885b
+--- /dev/null
++++ b/apps/web/src/components/chat/piPromptCache.test.ts
+@@ -0,0 +1,120 @@
++import { afterEach, describe, expect, it, vi } from "vite-plus/test";
++
++import { fetchPiPromptCacheExpiry, piPromptCacheExpiry } from "./piPromptCache";
++
++const START = Date.parse("2026-12-25T10:00:00.000Z");
++const at = (minutes: number) => new Date(START + minutes * 60_000).toISOString();
++
++/** Session lines, each the child of the one before unless it names its parent. */
++function session(...entries: ReadonlyArray<Record<string, unknown>>): string {
++  return entries
++    .map((entry, index) =>
++      JSON.stringify({ id: `e${index}`, parentId: index === 0 ? null : `e${index - 1}`, ...entry }),
++    )
++    .join("\n");
++}
++
++const reply = (usage: object, minute = 0, message: object = {}) => ({
++  type: "message",
++  message: {
++    role: "assistant",
++    provider: "claude-code",
++    model: "claude-opus-5-6",
++    timestamp: START + minute * 60_000,
++    usage: { cacheRead: 0, cacheWrite: 0, ...usage },
++    ...message,
++  },
++});
++const user = { type: "message", message: { role: "user", content: "hi" } };
++const hour = { cacheRead: 5, cacheWrite: 10, cacheWrite1h: 10 };
++const read = { cacheRead: 10, cacheWrite1h: 0 };
++
++describe("piPromptCacheExpiry", () => {
++  it("counts the reported lifetime from the start of the last request", () => {
++    expect(piPromptCacheExpiry(session(user, reply(hour), user, reply(hour, 7), user))).toBe(
++      at(67),
++    );
++    expect(piPromptCacheExpiry(session(user, reply({ cacheWrite: 9, cacheWrite1h: 0 })))).toBe(
++      at(5),
++    );
++  });
++
++  it("takes the shorter lifetime when a reply wrote both", () => {
++    expect(piPromptCacheExpiry(session(reply({ cacheWrite: 9, cacheWrite1h: 4 })))).toBe(at(5));
++  });
++
++  it("restarts the written lifetime on a read", () => {
++    expect(piPromptCacheExpiry(session(reply(hour), reply(read, 20)))).toBe(at(80));
++    expect(piPromptCacheExpiry(session(reply(read, 20)))).toBeNull();
++  });
++
++  it("skips replies that never reached the cache", () => {
++    expect(piPromptCacheExpiry(session(reply(hour), reply({}, 20)))).toBe(at(60));
++  });
++
++  it("says nothing for providers that do not report a lifetime", () => {
++    expect(piPromptCacheExpiry(session(reply({ cacheWrite: 10 })))).toBeNull();
++    expect(piPromptCacheExpiry(session(reply({ cacheRead: 10 })))).toBeNull();
++  });
++
++  it("says nothing after a compaction or a change of model, until the next reply", () => {
++    const change = { type: "model_change", provider: "claude-code", modelId: "claude-sonnet-5-6" };
++    const back = { ...change, modelId: "claude-opus-5-6" };
++    expect(piPromptCacheExpiry(session(reply(hour), { type: "compaction" }))).toBeNull();
++    expect(piPromptCacheExpiry(session(reply(hour), change))).toBeNull();
++    expect(piPromptCacheExpiry(session(reply(hour), change, back))).toBe(at(60));
++    expect(
++      piPromptCacheExpiry(session(reply(hour), reply(read, 5, { model: "claude-sonnet-5-6" }))),
++    ).toBeNull();
++  });
++
++  it("ignores an abandoned branch", () => {
++    expect(
++      piPromptCacheExpiry(session(reply(hour), reply(hour, 30), { ...user, parentId: "e0" })),
++    ).toBe(at(60));
++  });
++
++  it("survives a line Pi is still writing, and asks for more when the answer is further back", () => {
++    expect(piPromptCacheExpiry(`${session(reply(hour))}\n{"type":"mess`)).toBe(at(60));
++    expect(piPromptCacheExpiry(session({ ...user, parentId: "before" }))).toBeUndefined();
++    expect(piPromptCacheExpiry("")).toBeUndefined();
++  });
++});
++
++describe("fetchPiPromptCacheExpiry", () => {
++  afterEach(() => vi.unstubAllGlobals());
++
++  function serve(file: string, status = 206) {
++    const bytes = new TextEncoder().encode(file);
++    const ranges: string[] = [];
++    vi.stubGlobal("fetch", async (_url: string, init: { headers: { Range: string } }) => {
++      ranges.push(init.headers.Range);
++      const start = Math.max(0, bytes.length - Number(init.headers.Range.split("-")[1]));
++      return new Response(bytes.slice(start), {
++        status,
++        headers: { "content-range": `bytes ${start}-${bytes.length - 1}/${bytes.length}` },
++      });
++    });
++    return ranges;
++  }
++  const load = () => fetchPiPromptCacheExpiry("http://t3/session", new AbortController().signal);
++
++  it("reads further back only when the last reply is not in the first read", async () => {
++    const long = { type: "message", message: { role: "toolResult", content: "é".repeat(50_000) } };
++    let ranges = serve(session(reply(hour), user));
++    expect(await load()).toBe(at(60));
++    expect(ranges).toEqual(["bytes=-65536"]);
++    ranges = serve(session(reply(hour), long));
++    expect(await load()).toBe(at(60));
++    expect(ranges).toEqual(["bytes=-65536", "bytes=-524288"]);
++  });
++
++  it("gives up when the file has no answer or the server does not send a part", async () => {
++    serve(session(user));
++    expect(await load()).toBeNull();
++    serve(session(reply(hour)), 200);
++    expect(await load()).toBeNull();
++    serve("", 404);
++    expect(await load()).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/piPromptCache.ts b/apps/web/src/components/chat/piPromptCache.ts
+new file mode 100644
+index 00000000..19343467
+--- /dev/null
++++ b/apps/web/src/components/chat/piPromptCache.ts
+@@ -0,0 +1,85 @@
++const MINUTE_MS = 60_000;
++/** How much of the end of the session file to read, until the last reply is in it. */
++const TAIL_BYTES = [64 * 1024, 512 * 1024, 4 * 1024 * 1024];
++
++type Fields = Readonly<Record<string, unknown>>;
++
++const fields = (value: unknown): Fields =>
++  typeof value === "object" && value !== null ? (value as Fields) : {};
++
++function parseEntry(line: string): Fields {
++  try {
++    return fields(JSON.parse(line));
++  } catch {
++    // Pi may still be writing the last line.
++    return {};
++  }
++}
++
++/**
++ * When the prompt cache of a Pi session expires, from the end of its session file. Pi records the
++ * start of each request and how much of its cache write lasts an hour; only Anthropic reports that.
++ * Null when the session does not say, undefined when the answer lies before `tail`.
++ */
++export function piPromptCacheExpiry(tail: string): string | null | undefined {
++  const entries = tail
++    .split("\n")
++    .map(parseEntry)
++    .filter((entry) => typeof entry.id === "string" && entry.type !== "session");
++  let next = entries.at(-1)?.id;
++  let model: string | undefined;
++  let requestedAt: number | undefined;
++  for (const entry of entries.toReversed()) {
++    // Entries that are not a parent of the last one belong to an abandoned branch.
++    if (entry.id !== next) continue;
++    next = entry.parentId;
++    // The next request sends the summary instead of what is cached.
++    if (entry.type === "compaction") return null;
++    if (entry.type === "model_change") {
++      model ??= `${String(entry.provider)}/${String(entry.modelId)}`;
++      continue;
++    }
++    const message = fields(entry.message);
++    if (entry.type !== "message" || message.role !== "assistant") continue;
++    const { cacheRead, cacheWrite, cacheWrite1h } = fields(message.usage);
++    // A failed request, or a reply Pi wrote without one.
++    if (!cacheRead && !cacheWrite) continue;
++    // The cache is per model.
++    model ??= `${String(message.provider)}/${String(message.model)}`;
++    if (model !== `${String(message.provider)}/${String(message.model)}`) return null;
++    if (typeof message.timestamp !== "number" || typeof cacheWrite1h !== "number") return null;
++    requestedAt ??= message.timestamp;
++    // A read restarts the lifetime its entry was written with, which an earlier reply reports.
++    if (typeof cacheWrite !== "number" || cacheWrite === 0) continue;
++    // With both lifetimes in one write, part of the prompt is gone after the shorter one.
++    const minutes = cacheWrite1h >= cacheWrite ? 60 : 5;
++    return new Date(requestedAt + minutes * MINUTE_MS).toISOString();
++  }
++  return next === null ? null : undefined;
++}
++
++/** Reads no more of the session file at `url` than it takes to find the last reply. */
++export async function fetchPiPromptCacheExpiry(
++  url: string,
++  signal: AbortSignal,
++): Promise<string | null> {
++  for (const bytes of TAIL_BYTES) {
++    const response = await fetch(url, {
++      headers: { Range: `bytes=-${bytes}` },
++      cache: "no-store",
++      signal,
++    });
++    // Without a partial answer this would download the whole session.
++    if (response.status !== 206) {
++      await response.body?.cancel();
++      return null;
++    }
++    const text = await response.text();
++    const isWhole = response.headers.get("content-range")?.startsWith("bytes 0-") === true;
++    // The first line of a partial read is usually cut off.
++    const expiry = piPromptCacheExpiry(isWhole ? text : text.slice(text.indexOf("\n") + 1));
++    if (expiry !== undefined) return expiry;
++    if (isWhole) return null;
++  }
++  return null;
++}
+diff --git a/apps/web/src/components/chat/promptCacheCountdown.test.ts b/apps/web/src/components/chat/promptCacheCountdown.test.ts
+new file mode 100644
+index 00000000..02c8de95
+--- /dev/null
++++ b/apps/web/src/components/chat/promptCacheCountdown.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { promptCacheCountdown } from "./promptCacheCountdown";
++
++const NOW = "2026-12-25T10:00";
++
++describe("promptCacheCountdown", () => {
++  it("says nothing when the provider does not report an expiry", () => {
++    expect(promptCacheCountdown(undefined, NOW)).toBeNull();
++    expect(promptCacheCountdown(null, NOW)).toBeNull();
++    expect(promptCacheCountdown("not a date", NOW)).toBeNull();
++  });
++
++  it("never promises more time than is left", () => {
++    expect(promptCacheCountdown("2026-12-25T10:12:30.000Z", NOW)).toBe("12 min left");
++    expect(promptCacheCountdown("2026-12-25T10:12:00.000Z", NOW)).toBe("11 min left");
++    expect(promptCacheCountdown("2026-12-25T10:00:40.000Z", NOW)).toBe("Under 1 min left");
++  });
++
++  it("says when it has expired", () => {
++    expect(promptCacheCountdown("2026-12-25T10:00:00.000Z", NOW)).toBe("Expired");
++    expect(promptCacheCountdown("2026-12-25T09:00:00.000Z", NOW)).toBe("Expired");
++  });
++});
+diff --git a/apps/web/src/components/chat/promptCacheCountdown.ts b/apps/web/src/components/chat/promptCacheCountdown.ts
+new file mode 100644
+index 00000000..b8bd9953
+--- /dev/null
++++ b/apps/web/src/components/chat/promptCacheCountdown.ts
+@@ -0,0 +1,19 @@
++// oxlint-disable t3code/no-untranslated-copy -- A personal patch, in English only.
++const MINUTE_MS = 60_000;
++
++/**
++ * What is left of the prompt cache, or null when the provider does not report when it expires.
++ * `nowMinute` is the start of the current minute, so a partial minute is dropped rather than
++ * promised.
++ */
++export function promptCacheCountdown(
++  expiresAt: string | null | undefined,
++  nowMinute: string,
++): string | null {
++  if (expiresAt == null) return null;
++  const left = Date.parse(expiresAt) - Date.parse(`${nowMinute}Z`);
++  if (!Number.isFinite(left)) return null;
++  if (left <= 0) return "Expired";
++  const minutes = Math.ceil(left / MINUTE_MS) - 1;
++  return minutes < 1 ? "Under 1 min left" : `${minutes} min left`;
++}
+diff --git a/apps/web/src/components/chat/usePiPromptCacheExpiry.ts b/apps/web/src/components/chat/usePiPromptCacheExpiry.ts
+new file mode 100644
+index 00000000..fa89e43d
+--- /dev/null
++++ b/apps/web/src/components/chat/usePiPromptCacheExpiry.ts
+@@ -0,0 +1,58 @@
++import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { useEffect, useEffectEvent, useState } from "react";
++
++import { useAssetUrlRefresh } from "../../assets/assetUrls";
++import { fetchPiPromptCacheExpiry } from "./piPromptCache";
++
++/** How old a usage update has to be: they come several times a second while Pi streams. */
++const SETTLE_MS = 1_000;
++
++/**
++ * When a Pi thread's prompt cache expires. T3 Code's server leaves it out of a Pi thread's usage,
++ * so this reads it from Pi's session file, again whenever the usage changes.
++ */
++export function usePiPromptCacheExpiry(input: {
++  readonly environmentId: EnvironmentId;
++  readonly threadId: ThreadId;
++  readonly sessionFile: string | null;
++  readonly usageUpdatedAt: string;
++}): string | undefined {
++  const { environmentId, threadId, sessionFile, usageUpdatedAt } = input;
++  const [read, setRead] = useState<{ sessionFile: string; expiresAt: string | null } | null>(null);
++  const mintUrl = useEffectEvent(
++    useAssetUrlRefresh(
++      environmentId,
++      sessionFile === null
++        ? null
++        : // Only a download may be a file type T3 Code cannot preview.
++          { _tag: "media-file", threadId, path: sessionFile, disposition: "attachment" },
++    ),
++  );
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows a file on the server, and keeps the last answer while it is read again.
++  useEffect(() => {
++    if (sessionFile === null) return;
++    const controller = new AbortController();
++    const load = async () => {
++      const url = await mintUrl();
++      const expiresAt =
++        url === null ? null : await fetchPiPromptCacheExpiry(url, controller.signal);
++      if (!controller.signal.aborted) setRead({ sessionFile, expiresAt });
++    };
++    const age = Math.max(0, Date.now() - Date.parse(usageUpdatedAt));
++    const timer = setTimeout(
++      () => {
++        load().catch(() => {
++          if (!controller.signal.aborted) setRead(null);
++        });
++      },
++      Math.max(0, SETTLE_MS - age),
++    );
++    return () => {
++      clearTimeout(timer);
++      controller.abort();
++    };
++  }, [sessionFile, usageUpdatedAt]);
++  return read !== null && read.sessionFile === sessionFile
++    ? (read.expiresAt ?? undefined)
++    : undefined;
++}
+diff --git a/packages/client-runtime/src/state/contextWindow.ts b/packages/client-runtime/src/state/contextWindow.ts
+index 5ad98fdd..0e5c8db3 100644
+--- a/packages/client-runtime/src/state/contextWindow.ts
++++ b/packages/client-runtime/src/state/contextWindow.ts
+@@ -38,6 +38,8 @@ export type ContextWindowSnapshot = NullableContextWindowUsage & {
+   readonly remainingTokens: number | null;
+   readonly usedPercentage: number | null;
+   readonly remainingPercentage: number | null;
++  /** When the provider drops its prompt cache. Absent when it does not say. */
++  readonly promptCacheExpiresAt?: string;
+   readonly updatedAt: string;
+ };
+ 
+@@ -204,6 +206,9 @@ export function deriveLatestContextWindowSnapshot(
+       compactsAutomatically: true,
+       autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
+       cost: null,
++      ...(liveUsage.promptCacheExpiresAt === undefined
++        ? {}
++        : { promptCacheExpiresAt: liveUsage.promptCacheExpiresAt }),
+       updatedAt: liveUsage.updatedAt,
+     };
+   }
