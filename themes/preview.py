@@ -31,7 +31,8 @@ SHAPE = {
     "teams": {"row": 4, "bubble": 6, "composer": 4, "button": 4, "code": 4, "underline": True,
               "shadow": True},
     "slack": {"row": 6, "bubble": 8, "composer": 8, "button": 6, "code": 4,
-              "switch": {"light": "#007A5A", "dark": "#007A5A"}, "knob": "#FFFFFF",
+              "selected_fg": {"light": "#39063A", "dark": "#EFE1F5"},
+              "switch": {"light": "#007A5A", "dark": "#177E56"}, "knob": "#FFFFFF",
               "composer_border": 0.3},
     "discord": {"row": 4, "bubble": 8, "composer": 8, "button": 4, "code": 4, "borderless": True,
                 "switch": {"light": "#23A55A", "dark": "#23A55A"}, "knob": "#FFFFFF"},
@@ -147,9 +148,11 @@ def render(slug, theme, mode):
         if icon:
             svg.icon(tx, y + 10, icon, sb_fg if state else sb_mu, 16)
             tx += 26
-        svg.text(tx, y + 23, label, sb_fg if state else sb_mu, 13, 600 if state == "selected" else 400)
+        selected_fg = sh.get("selected_fg", {}).get(mode) if state == "selected" else None
+        svg.text(tx, y + 23, label, selected_fg or (sb_fg if state else sb_mu), 13,
+                 600 if state == "selected" else 400)
         if meta:
-            svg.text(SIDEBAR_W - 20, y + 23, meta, sb_mu, 11.5, 400, "end")
+            svg.text(SIDEBAR_W - 20, y + 23, meta, selected_fg or sb_mu, 11.5, 400, "end")
 
     def project(y, name, letters, open_):
         svg.icon(18, y + 11, "chevron" if open_ else "chevron_r", sb_mu, 14)
