@@ -39,7 +39,7 @@ Cursor, Teams, Slack, Discord, Notion, GitHub, Spotify, X, Linear, Vercel, Whats
 
 ## Custom frontend
 
-T3 Code's own interface with a few small patches on top, such as a breakdown of cached input, new input and output in the thread details card. A script builds it for your installed version.
+T3 Code's own interface with a few small patches on top, such as a breakdown of cached input, new input and output in the thread details card, and a Slack-style layout that comes on with the Slack theme. A script builds it for your installed version.
 
 **[See the patches and how to build it →](./frontend)**
 
