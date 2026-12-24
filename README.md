@@ -5,7 +5,7 @@
 Two parts that go together:
 
 - **[Custom frontend](./frontend):** [T3 Code](https://github.com/pingdotgg/t3code)'s own interface with small patches on top.
-- **[Theme](./theme/facelift.json):** its colors and shapes, in light and dark. The palette starts from Linear's.
+- **[Theme](./theme/facelift.json):** its colors and shapes, in light and dark.
 
 <table>
   <tr>
@@ -19,6 +19,16 @@ Two parts that go together:
 </table>
 
 These are mock windows, not real screenshots, and don't show the frontend patches. To redraw them after you change the theme, run `python3 theme/preview.py`.
+
+## What the frontend adds
+
+All of it is in the thread details card:
+
+- **Token breakdown:** cached input (with its share of all input), new input and output under **Context**. Click **Context** to hide or show these rows.
+- **Prompt cache countdown:** how long until the provider drops its cache. Works for Claude, and for Claude models on Pi when the provider reports a cache lifetime.
+- **Usage limits on Pi threads:** your subscription's limits, taken from the matching provider in T3 Code.
+
+The [frontend guide](./frontend) has the details and limitations of each.
 
 ## Install
 
@@ -36,7 +46,7 @@ After T3 Code updates, build the frontend again. The theme needs nothing.
 
 ## Disclaimer
 
-This is a fan-made project. It isn't affiliated with or endorsed by T3 Code or Linear.
+This is a fan-made project. It isn't affiliated with or endorsed by T3 Code.
 
 ## License
 
