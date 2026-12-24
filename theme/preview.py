@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw a mock T3 Code window in the T3 Cosplay theme, in light and dark mode.
+"""Draw a mock T3 Code window in the Facelift theme, in light and dark mode.
 
 Writes theme/light.svg and theme/dark.svg. These are
 illustrations built from the theme's color roles and T3 Code's own layout
@@ -129,7 +129,7 @@ def render(theme, mode):
     row(56, "New thread", "pen")
     row(92, "Search", "search")
     y = 144
-    project(y, "t3-cosplay", "T3", True)
+    project(y, "facelift", "T3", True)
     y += 38
     for label, state, meta in [
         ("Collapse token rows", "selected", "now"),
@@ -150,7 +150,7 @@ def render(theme, mode):
     svg.text(mx + 20, 31, "Collapse token rows", c["toolbarForeground"], 14, 600)
     bx = mx + 172
     svg.rect(bx, 17, 78, 20, mix(c["toolbarForeground"], c["toolbar"], 0.12), 999)
-    svg.text(bx + 39, 31, "t3-cosplay", c["toolbarForeground"], 11, 500, "middle")
+    svg.text(bx + 39, 31, "facelift", c["toolbarForeground"], 11, 500, "middle")
     bx = W - 16
     for ic in ("panel", "terminal", "diff"):
         bx -= 32
@@ -224,7 +224,7 @@ def render(theme, mode):
 
 
 def main():
-    theme = json.loads((HERE / "t3-cosplay.json").read_text())
+    theme = json.loads((HERE / "facelift.json").read_text())
     for mode in ("light", "dark"):
         out = HERE / f"{mode}.svg"
         out.write_text(render(theme, mode))

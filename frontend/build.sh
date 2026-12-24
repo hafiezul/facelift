@@ -9,12 +9,12 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-CACHE=$HOME/.cache/t3-cosplay
+CACHE=$HOME/.cache/facelift
 SRC=$CACHE/t3code # throwaway checkout, reset on every build: never edit it
-OUT=$HOME/.local/share/t3-cosplay/frontend
+OUT=$HOME/.local/share/facelift/frontend
 UPSTREAM=https://github.com/pingdotgg/t3code.git
 
-say() { printf 't3-cosplay: %s\n' "$*"; }
+say() { printf 'facelift: %s\n' "$*"; }
 die() { say "$*" >&2; say "your current build was not changed" >&2; exit 1; }
 
 for tool in git vp rsync; do command -v "$tool" >/dev/null || die "needs $tool"; done
