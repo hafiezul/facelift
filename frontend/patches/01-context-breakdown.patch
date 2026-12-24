@@ -1,0 +1,128 @@
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 88132546..465ab03e 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -43,6 +43,7 @@ import { UsageAccessDialog } from "../usage/UsageAccessDialog";
+ import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+ import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+ import { formatContextWindowCompactionMessage } from "./compaction.logic";
++import { contextTokenRows } from "./contextTokenRows";
+ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
+@@ -415,6 +416,17 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+           }
+         />
+       </div>
++      <dl className="text-xs">
++        {contextTokenRows(usage).map((row) => (
++          <div key={row.label} className="flex h-6 items-center justify-between gap-3 px-2.5">
++            <dt className="truncate text-muted-foreground">{row.label}</dt>
++            <dd className="shrink-0 tabular-nums text-muted-foreground">
++              {row.tokens.toLocaleString(locale)}
++              {row.percent === undefined ? null : ` (${row.percent}%)`}
++            </dd>
++          </div>
++        ))}
++      </dl>
+     </ThreadDetailsSection>
+   );
+ }
+diff --git a/apps/web/src/components/chat/contextTokenRows.test.ts b/apps/web/src/components/chat/contextTokenRows.test.ts
+new file mode 100644
+index 00000000..b165b084
+--- /dev/null
++++ b/apps/web/src/components/chat/contextTokenRows.test.ts
+@@ -0,0 +1,52 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { contextTokenRows } from "./contextTokenRows";
++
++describe("contextTokenRows", () => {
++  it("splits input into cached and new", () => {
++    expect(
++      contextTokenRows({ inputTokens: 77_065, cachedInputTokens: 75_411, outputTokens: 542 }),
++    ).toEqual([
++      { label: "Cached input", tokens: 75_411, percent: 98 },
++      { label: "New input", tokens: 1_654 },
++      { label: "Output", tokens: 542 },
++    ]);
++  });
++
++  it("shows a cache miss as zero", () => {
++    expect(
++      contextTokenRows({ inputTokens: 900, cachedInputTokens: 0, outputTokens: null }),
++    ).toEqual([
++      { label: "Cached input", tokens: 0, percent: 0 },
++      { label: "New input", tokens: 900 },
++    ]);
++  });
++
++  it("does not claim a miss when the provider reports no cache count", () => {
++    expect(
++      contextTokenRows({ inputTokens: 900, cachedInputTokens: null, outputTokens: 5 }),
++    ).toEqual([
++      { label: "Input", tokens: 900 },
++      { label: "Output", tokens: 5 },
++    ]);
++  });
++
++  it("never shows more cached than input, or divides by zero", () => {
++    expect(
++      contextTokenRows({ inputTokens: 10, cachedInputTokens: 25, outputTokens: null }),
++    ).toEqual([
++      { label: "Cached input", tokens: 10, percent: 100 },
++      { label: "New input", tokens: 0 },
++    ]);
++    expect(contextTokenRows({ inputTokens: 0, cachedInputTokens: 0, outputTokens: null })).toEqual([
++      { label: "Cached input", tokens: 0 },
++      { label: "New input", tokens: 0 },
++    ]);
++  });
++
++  it("shows nothing without token counts", () => {
++    expect(
++      contextTokenRows({ inputTokens: null, cachedInputTokens: null, outputTokens: null }),
++    ).toEqual([]);
++  });
++});
+diff --git a/apps/web/src/components/chat/contextTokenRows.ts b/apps/web/src/components/chat/contextTokenRows.ts
+new file mode 100644
+index 00000000..27dbb25f
+--- /dev/null
++++ b/apps/web/src/components/chat/contextTokenRows.ts
+@@ -0,0 +1,34 @@
++// oxlint-disable t3code/no-untranslated-copy -- A personal patch, in English only.
++import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
++
++export interface ContextTokenRow {
++  readonly label: string;
++  readonly tokens: number;
++  /** Share of the input read from the prompt cache, from 0 to 100. */
++  readonly percent?: number;
++}
++
++/**
++ * The token rows under Context. Cached tokens are part of the input, so they are taken out of it
++ * for "New input". A cache miss is a row that says 0. A provider that does not report its cache
++ * gets a plain "Input" row instead, so the two never look alike.
++ */
++export function contextTokenRows(
++  usage: Pick<ContextWindowSnapshot, "inputTokens" | "cachedInputTokens" | "outputTokens">,
++): readonly ContextTokenRow[] {
++  const { inputTokens, cachedInputTokens, outputTokens } = usage;
++  const rows: ContextTokenRow[] = [];
++  if (inputTokens != null && cachedInputTokens != null) {
++    const cached = Math.max(0, Math.min(inputTokens, cachedInputTokens));
++    rows.push({
++      label: "Cached input",
++      tokens: cached,
++      ...(inputTokens > 0 ? { percent: Math.round((cached / inputTokens) * 100) } : {}),
++    });
++    rows.push({ label: "New input", tokens: inputTokens - cached });
++  } else if (inputTokens != null) {
++    rows.push({ label: "Input", tokens: inputTokens });
++  }
++  if (outputTokens != null) rows.push({ label: "Output", tokens: outputTokens });
++  return rows;
++}

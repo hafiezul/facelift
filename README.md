@@ -142,6 +142,10 @@ That's it: the theme is selected, and its card gets the full set of buttons (dup
 
 Click the trash icon on the theme's card in **Settings → Themes**, or just switch back to **T3 Code** (the stock theme).
 
+## Frontend patches
+
+Beyond themes, [`frontend/`](./frontend) has small patches to T3 Code's own interface and a script that builds them for your installed version.
+
 ## Disclaimer
 
 These are fan-made, *inspired-by* themes. They aren't affiliated with or endorsed by Anysphere (Cursor), Microsoft (Teams, GitHub), Salesforce (Slack), Discord Inc., Notion Labs, Spotify, X Corp., Linear Orbit, Vercel, Meta (WhatsApp), Google (YouTube) or Anthropic (Claude Code). No logos, no trademarks, just colors and vibes.
