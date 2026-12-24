@@ -1,20 +1,11 @@
 # t3-cosplay 🎭
 
-> T3 Code, dressing up as other apps for fun.
+> One custom look for T3 Code.
 
-Two ways to change how [T3 Code](https://github.com/pingdotgg/t3code) looks and works. Use either one, or both.
+Two parts that go together:
 
-| | [**Themes**](./themes) | [**Custom frontend**](./frontend) |
-| --- | --- | --- |
-| Changes | Colors and shapes | T3 Code's interface itself |
-| Install | Paste a JSON file | Run a build script (macOS, git, Vite+) |
-| How many | Pick any | One build, all patches included |
-| After a T3 Code update | Nothing to run | Build again |
-| Trust | Just data | Runs with your T3 Code permissions |
-
-## Themes
-
-Cursor, Teams, Slack, Discord, Notion, GitHub, Spotify, X, Linear, Vercel, WhatsApp, YouTube and Claude Code, each in light and dark.
+- **[Custom frontend](./frontend):** [T3 Code](https://github.com/pingdotgg/t3code)'s own interface with small patches on top.
+- **[Theme](./theme/t3-cosplay.json):** its colors and shapes, in light and dark. The palette starts from Linear's.
 
 <table>
   <tr>
@@ -22,30 +13,30 @@ Cursor, Teams, Slack, Discord, Notion, GitHub, Spotify, X, Linear, Vercel, Whats
     <th>Dark</th>
   </tr>
   <tr>
-    <td><img src="./themes/previews/cursor-light.svg" alt="Cursor theme, light mode" width="420"></td>
-    <td><img src="./themes/previews/cursor-dark.svg" alt="Cursor theme, dark mode" width="420"></td>
-  </tr>
-  <tr>
-    <td><img src="./themes/previews/slack-light.svg" alt="Slack theme, light mode" width="420"></td>
-    <td><img src="./themes/previews/slack-dark.svg" alt="Slack theme, dark mode" width="420"></td>
-  </tr>
-  <tr>
-    <td><img src="./themes/previews/discord-light.svg" alt="Discord theme, light mode" width="420"></td>
-    <td><img src="./themes/previews/discord-dark.svg" alt="Discord theme, dark mode" width="420"></td>
+    <td><img src="./theme/light.svg" alt="T3 Cosplay theme, light mode" width="420"></td>
+    <td><img src="./theme/dark.svg" alt="T3 Cosplay theme, dark mode" width="420"></td>
   </tr>
 </table>
 
-**[See all the themes and how to install them →](./themes)**
+These are mock windows, not real screenshots, and don't show the frontend patches. To redraw them after you change the theme, run `python3 theme/preview.py`.
 
-## Custom frontend
+## Install
 
-T3 Code's own interface with a few small patches on top, such as a breakdown of cached input, new input and output in the thread details card, and a Slack-style layout that comes on with the Slack theme. A script builds it for your installed version.
+1. **Build the custom frontend.** Follow [its guide](./frontend). It needs macOS, git and Vite+, and runs with your T3 Code permissions.
+2. **Add the theme.** Download [`t3-cosplay.json`](./theme/t3-cosplay.json). In T3 Code, open **Settings → Themes**, click **Add theme**, then **Choose files** and pick it.
 
-**[See the patches and how to build it →](./frontend)**
+> **Don't copy the theme into `~/.t3/userdata/themes/`.** T3 Code treats themes in that folder as part of the environment, so you can't edit or remove them from Settings, only by deleting the file.
+
+After T3 Code updates, build the frontend again. The theme needs nothing.
+
+## Undo
+
+- **Theme:** click the trash icon on its card in **Settings → Themes**, or switch back to **T3 Code**.
+- **Frontend:** **View > Restore Bundled Frontend**.
 
 ## Disclaimer
 
-The themes are fan-made, *inspired-by* themes. They aren't affiliated with or endorsed by Anysphere (Cursor), Microsoft (Teams, GitHub), Salesforce (Slack), Discord Inc., Notion Labs, Spotify, X Corp., Linear Orbit, Vercel, Meta (WhatsApp), Google (YouTube) or Anthropic (Claude Code). No logos, no trademarks, just colors and vibes.
+This is a fan-made project. It isn't affiliated with or endorsed by T3 Code or Linear.
 
 ## License
 

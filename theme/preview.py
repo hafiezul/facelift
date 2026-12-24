@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Draw a mock T3 Code window for every theme in themes/, in light and dark mode.
+"""Draw a mock T3 Code window in the T3 Cosplay theme, in light and dark mode.
 
-Writes themes/previews/<theme>-light.svg and <theme>-dark.svg. These are
-illustrations built from each theme's color roles and T3 Code's own layout
+Writes theme/light.svg and theme/dark.svg. These are
+illustrations built from the theme's color roles and T3 Code's own layout
 (256px sidebar, 52px chat header, 36px thread rows, centered chat column),
-not real screenshots.
+not real screenshots. They don't show the custom frontend's patches.
 
-Run from the repo root: python3 themes/preview.py
+Run from the repo root: python3 theme/preview.py
 """
 import json
 import pathlib
 from html import escape
 
-THEMES = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parent
 W, H = 1100, 640
 SIDEBAR_W = 256
 HEADER_H = 52
@@ -20,39 +20,9 @@ COL_W = 680
 T3_FONT = "-apple-system,BlinkMacSystemFont,'Inter Variable','Segoe UI',system-ui,sans-serif"
 MONO = "ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace"
 
-# Shape details each theme's CSS sets, which color roles can't express.
-# T3 Code's defaults: 8px rows and controls, 16px bubbles and message box.
-DEFAULT_SHAPE = {"row": 8, "bubble": 16, "composer": 16, "button": 8, "code": 8}
-SHAPE = {
-    "claude-code": {"row": 8, "bubble": 12, "composer": 20, "button": 8, "code": 8, "shadow": True,
-                    "send": 10, "switch": {"light": "#C6613F", "dark": "#C6613F"}, "knob": "#FFFFFF"},
-    "cursor": {"row": 6, "bubble": 8, "composer": 10, "button": 6, "code": 6,
-               "switch": {"light": "#F54E00", "dark": "#F54E00"}, "knob": "#FFFFFF"},
-    "teams": {"row": 4, "bubble": 6, "composer": 4, "button": 4, "code": 4, "underline": True,
-              "shadow": True},
-    "slack": {"row": 6, "bubble": 8, "composer": 8, "button": 6, "code": 4,
-              "selected_fg": {"light": "#39063A", "dark": "#EFE1F5"},
-              "switch": {"light": "#007A5A", "dark": "#177E56"}, "knob": "#FFFFFF",
-              "composer_border": 0.3},
-    "discord": {"row": 4, "bubble": 8, "composer": 8, "button": 4, "code": 4, "borderless": True,
-                "switch": {"light": "#23A55A", "dark": "#23A55A"}, "knob": "#FFFFFF"},
-    "notion": {"row": 6, "bubble": 10, "composer": 12, "button": 6, "code": 4, "shadow": True,
-               "inline_code": {"light": "#EB5757", "dark": "#FF7369"}},
-    "github": {"row": 6, "bubble": 6, "composer": 12, "button": 6, "code": 6, "bubble_border": True},
-    "spotify": {"row": 6, "bubble": 8, "composer": 24, "button": 999, "code": 8, "borderless": True,
-                "bold_buttons": True},
-    "x": {"row": 999, "bubble": 16, "composer": 16, "button": 999, "code": 12, "bold_buttons": True,
-          "switch": {"light": "#1D9BF0", "dark": "#1D9BF0"}, "knob": "#FFFFFF"},
-    "linear": {"row": 6, "bubble": 8, "composer": 10, "button": 6, "code": 6, "shadow": True,
-               "switch": {"light": "#5E6AD2", "dark": "#5E6AD2"}, "knob": "#FFFFFF"},
-    "vercel": {"row": 6, "bubble": 12, "composer": 12, "button": 6, "code": 6,
-               "switch": {"light": "#171717", "dark": "#EDEDED"},
-               "knob": {"light": "#FFFFFF", "dark": "#0A0A0A"}},
-    "whatsapp": {"row": 8, "bubble": 8, "composer": 24, "button": 999, "code": 6, "borderless": True,
-                 "shadow": True, "switch": {"light": "#00A884", "dark": "#00A884"}, "knob": "#FFFFFF"},
-    "youtube": {"row": 10, "bubble": 12, "composer": 24, "button": 999, "code": 12,
-                "switch": {"light": "#065FD4", "dark": "#3EA6FF"}, "knob": "#FFFFFF"},
-}
+# Shape details the theme's CSS sets, which color roles can't express.
+RADIUS = {"row": 6, "bubble": 8, "composer": 10, "button": 6, "code": 6}
+SWITCH = "#5E6AD2"
 
 # Lucide icon paths (ISC license), drawn on a 24px grid.
 ICON = {
@@ -113,9 +83,8 @@ class Svg:
         )
 
 
-def render(slug, theme, mode):
+def render(theme, mode):
     c = theme["colors"] if theme["appearance"] == mode else {**theme["colors"], **theme["variants"][mode]}
-    sh = {**DEFAULT_SHAPE, **SHAPE.get(slug, {})}
     dark = mode == "dark"
     svg = Svg()
     svg.add(
@@ -124,10 +93,7 @@ def render(slug, theme, mode):
     )
     svg.add(f'<title>{escape(theme["name"])} theme, {mode} mode (mock)</title>')
     svg.add(
-        '<defs><clipPath id="win"><rect width="100%" height="100%" rx="12"/></clipPath>'
-        '<filter id="sh" x="-10%" y="-20%" width="120%" height="160%">'
-        f'<feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000" flood-opacity="{0.35 if dark else 0.08}"/>'
-        '</filter></defs>'
+        '<defs><clipPath id="win"><rect width="100%" height="100%" rx="12"/></clipPath></defs>'
     )
     svg.add('<g clip-path="url(#win)">')
     svg.rect(0, 0, W, H, c["canvas"])
@@ -141,18 +107,17 @@ def render(slug, theme, mode):
 
     def row(y, label, icon=None, state=None, meta=None, indent=0):
         if state == "selected":
-            svg.rect(8, y, SIDEBAR_W - 16, 36, c["sidebarRowSelected"], sh["row"])
+            svg.rect(8, y, SIDEBAR_W - 16, 36, c["sidebarRowSelected"], RADIUS["row"])
         elif state == "hover":
-            svg.rect(8, y, SIDEBAR_W - 16, 36, c["sidebarRowHover"], sh["row"])
+            svg.rect(8, y, SIDEBAR_W - 16, 36, c["sidebarRowHover"], RADIUS["row"])
         tx = 18 + indent
         if icon:
             svg.icon(tx, y + 10, icon, sb_fg if state else sb_mu, 16)
             tx += 26
-        selected_fg = sh.get("selected_fg", {}).get(mode) if state == "selected" else None
-        svg.text(tx, y + 23, label, selected_fg or (sb_fg if state else sb_mu), 13,
+        svg.text(tx, y + 23, label, sb_fg if state else sb_mu, 13,
                  600 if state == "selected" else 400)
         if meta:
-            svg.text(SIDEBAR_W - 20, y + 23, meta, selected_fg or sb_mu, 11.5, 400, "end")
+            svg.text(SIDEBAR_W - 20, y + 23, meta, sb_mu, 11.5, 400, "end")
 
     def project(y, name, letters, open_):
         svg.icon(18, y + 11, "chevron" if open_ else "chevron_r", sb_mu, 14)
@@ -167,9 +132,9 @@ def render(slug, theme, mode):
     project(y, "t3-cosplay", "T3", True)
     y += 38
     for label, state, meta in [
-        ("Add everyday themes", "selected", "now"),
+        ("Collapse token rows", "selected", "now"),
         ("Fix contrast in light mode", "hover", "12m"),
-        ("Rename theme files", None, "1h"),
+        ("Tidy theme files", None, "1h"),
         ("Merge README sections", None, "3h"),
         ("Draw theme previews", None, "1d"),
     ]:
@@ -182,14 +147,14 @@ def render(slug, theme, mode):
     mx, mw = SIDEBAR_W, W - SIDEBAR_W
     svg.rect(mx, 0, mw, HEADER_H, c["toolbar"])
     svg.line(mx, HEADER_H - 0.5, W, HEADER_H - 0.5, c["toolbarBorder"])
-    svg.text(mx + 20, 31, "Add everyday themes", c["toolbarForeground"], 14, 600)
+    svg.text(mx + 20, 31, "Collapse token rows", c["toolbarForeground"], 14, 600)
     bx = mx + 172
     svg.rect(bx, 17, 78, 20, mix(c["toolbarForeground"], c["toolbar"], 0.12), 999)
     svg.text(bx + 39, 31, "t3-cosplay", c["toolbarForeground"], 11, 500, "middle")
     bx = W - 16
     for ic in ("panel", "terminal", "diff"):
         bx -= 32
-        svg.rect(bx, 12, 28, 28, c["toolbarControl"], sh["button"])
+        svg.rect(bx, 12, 28, 28, c["toolbarControl"], RADIUS["button"])
         svg.icon(bx + 6, 18, ic, c["toolbarControlForeground"], 16)
 
     # ---------- Conversation ----------
@@ -198,33 +163,31 @@ def render(slug, theme, mode):
 
     y = HEADER_H + 28
     bw = 350
-    svg.rect(cx + COL_W - bw, y, bw, 40, c["messageSurface"], sh["bubble"],
-             c["border"] if sh.get("bubble_border") else None)
-    svg.text(cx + COL_W - bw + 16, y + 25, "Make T3 Code look like the apps I use every day.",
+    svg.rect(cx + COL_W - bw, y, bw, 40, c["messageSurface"], RADIUS["bubble"])
+    svg.text(cx + COL_W - bw + 16, y + 25, "Let me collapse the token rows under Context.",
              c["messageForeground"], 13.5)
 
     y += 66
     svg.icon(cx, y - 12, "check", mu, 15)
-    svg.text(cx + 22, y, "Worked for 1m 12s · Edited 5 files", mu, 12.5)
+    svg.text(cx + 22, y, "Worked for 1m 12s · Edited 3 files", mu, 12.5)
     svg.text(cx + 234, y, "+620", c["updateForeground"], 12.5, 600, mono=True)
     svg.text(cx + 276, y, "−3", c["errorForeground"], 12.5, 600, mono=True)
 
     y += 34
-    svg.text(cx, y, "Done. Five new themes, each with a light and a dark variant:", fg, 14.5)
+    svg.text(cx, y, "Done. Click Context to show or hide its token rows:", fg, 14.5)
     inline_bg = mix(fg, c["canvas"], 0.08)
-    inline_fg = sh.get("inline_code", {}).get(mode, fg)
-    for name, rest in [("slack.json", " aubergine sidebar, green send button"),
-                       ("discord.json", " blurple on charcoal"),
-                       ("spotify.json", " black, white and that green")]:
+    for name, rest in [("Cached input", " with its share of all input"),
+                       ("New input", " including tokens written to the cache"),
+                       ("Output", " from the last response")]:
         y += 28
         svg.add(f'<circle cx="{cx + 8}" cy="{y - 5}" r="2.5" fill="{fg}"/>')
         w = len(name) * 7.8 + 10
         svg.rect(cx + 20, y - 15, w, 21, inline_bg, 4)
-        svg.text(cx + 25, y, name, inline_fg, 12.5, mono=True)
+        svg.text(cx + 25, y, name, fg, 12.5, mono=True)
         svg.text(cx + 20 + w + 2, y, rest, fg, 14.5)
 
     y += 24
-    svg.rect(cx, y, COL_W, 112, c["codeBackground"], sh["code"], c["border"])
+    svg.rect(cx, y, COL_W, 112, c["codeBackground"], RADIUS["code"], c["border"])
     svg.text(cx + 14, y + 22, "json", mix(c["codeForeground"], c["codeBackground"], 0.72), 11.5, 500)
     for i, line in enumerate(['{ "name": "' + theme["name"] + '",',
                               '  "appearance": "' + mode + '",',
@@ -234,39 +197,23 @@ def render(slug, theme, mode):
     # ---------- Composer ----------
     comp_h = 108
     comp_y = H - comp_h - 22
-    if sh.get("borderless"):
-        stroke = None
-    elif "composer_border" in sh:
-        stroke = mix(fg, c["input"], sh["composer_border"])
-    else:
-        stroke = c["border"]
-    svg.rect(cx, comp_y, COL_W, comp_h, c["input"], sh["composer"], stroke,
-             ' filter="url(#sh)"' if sh.get("shadow") else "")
-    if sh.get("underline"):
-        svg.add(f'<rect x="{cx + 1}" y="{comp_y + comp_h - 2}" width="{COL_W - 2}" height="2" fill="{c["accent"]}"/>')
+    svg.rect(cx, comp_y, COL_W, comp_h, c["input"], RADIUS["composer"], c["border"])
     svg.text(cx + 18, comp_y + 30, "Ask anything, @ to add files", c["placeholder"], 14)
 
     by = comp_y + comp_h - 42
-    weight = 700 if sh.get("bold_buttons") else 500
     svg.icon(cx + 16, by + 7, "paperclip", c["iconMuted"], 16)
     chip_x = cx + 44
     for label, w in (("Opus 5.5", 92), ("High", 64)):
-        svg.rect(chip_x, by, w, 30, c["secondary"], sh["button"])
-        svg.text(chip_x + 12, by + 20, label, c["secondaryForeground"], 12.5, weight)
+        svg.rect(chip_x, by, w, 30, c["secondary"], RADIUS["button"])
+        svg.text(chip_x + 12, by + 20, label, c["secondaryForeground"], 12.5, 500)
         svg.icon(chip_x + w - 22, by + 9, "chevron", c["secondaryForeground"], 12)
         chip_x += w + 8
     sx, sy = chip_x + 8, by + 6
-    svg.rect(sx, sy, 34, 18, sh.get("switch", {}).get(mode, c["accent"]), 9)
-    knob = sh.get("knob", c["accentForeground"])
-    if isinstance(knob, dict):
-        knob = knob[mode]
-    svg.add(f'<circle cx="{sx + 25}" cy="{sy + 9}" r="7" fill="{knob}"/>')
+    svg.rect(sx, sy, 34, 18, SWITCH, 9)
+    svg.add(f'<circle cx="{sx + 25}" cy="{sy + 9}" r="7" fill="#FFFFFF"/>')
     svg.text(sx + 42, sy + 13.5, "Plan", c["mutedForeground"], 12.5)
     sxc, syc = cx + COL_W - 30, by + 15
-    if "send" in sh:
-        svg.rect(sxc - 16, syc - 16, 32, 32, c["messageAction"], sh["send"])
-    else:
-        svg.add(f'<circle cx="{sxc}" cy="{syc}" r="16" fill="{c["messageAction"]}"/>')
+    svg.add(f'<circle cx="{sxc}" cy="{syc}" r="16" fill="{c["messageAction"]}"/>')
     svg.icon(sxc - 8, syc - 8, "up", c["messageActionForeground"], 16)
 
     svg.add("</g>")
@@ -277,16 +224,11 @@ def render(slug, theme, mode):
 
 
 def main():
-    dest = THEMES / "previews"
-    dest.mkdir(exist_ok=True)
-    for old in dest.glob("*.svg"):
-        old.unlink()
-    for path in sorted(THEMES.glob("*.json")):
-        theme = json.loads(path.read_text())
-        for mode in ("light", "dark"):
-            out = dest / f"{path.stem}-{mode}.svg"
-            out.write_text(render(path.stem, theme, mode))
-            print(out.relative_to(THEMES.parent))
+    theme = json.loads((HERE / "t3-cosplay.json").read_text())
+    for mode in ("light", "dark"):
+        out = HERE / f"{mode}.svg"
+        out.write_text(render(theme, mode))
+        print(out.relative_to(HERE.parent))
 
 
 if __name__ == "__main__":
