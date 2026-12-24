@@ -5,6 +5,7 @@ T3 Code's own interface with small patches applied. It goes with the [Facelift t
 | Patch | What it does |
 | --- | --- |
 | [`01-context-breakdown`](./patches/01-context-breakdown.patch) | Shows cached input (with its share of all input), new input and output under **Context** in the thread details card. Click **Context** to hide or show these rows; T3 Code remembers your choice. A cache miss reads `0 (0%)`. "New input" includes tokens written to the cache. |
+| [`02-prompt-cache-countdown`](./patches/02-prompt-cache-countdown.patch) | Adds **Prompt cache** to those rows: how long until the provider drops its cache, then `Expired`. Shows for Claude and for Claude models on Pi. T3 Code's server leaves the lifetime out for Pi, so the patch reads it from the end of Pi's own session file. The row is hidden when the provider doesn't say. Needs patch 01. |
 
 ## Build
 
