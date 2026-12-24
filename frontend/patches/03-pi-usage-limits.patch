@@ -1,0 +1,763 @@
+diff --git a/apps/web/src/components/chat/PiLimitsLink.logic.test.ts b/apps/web/src/components/chat/PiLimitsLink.logic.test.ts
+new file mode 100644
+index 00000000..1abda237
+--- /dev/null
++++ b/apps/web/src/components/chat/PiLimitsLink.logic.test.ts
+@@ -0,0 +1,131 @@
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type {
++  ServerProviderUsageLimits,
++  UsageLimitSourceSnapshot,
++} from "@t3tools/contracts/providerUsageLimits";
++import type { ServerProvider } from "@t3tools/contracts/server";
++import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
++import { describe, expect, it } from "vite-plus/test";
++
++import { limitsCheckedAt, resolvePiLimitsLink } from "./PiLimitsLink.logic";
++
++const checkedAt = "2026-12-25T10:00:00.000Z";
++const limits: ServerProviderUsageLimits = { checkedAt, windows: [] };
++
++function provider(id: string, extra: Partial<ServerProvider> = {}): ServerProvider {
++  return {
++    instanceId: ProviderInstanceId.make(id),
++    driver: ProviderDriverKind.make(id),
++    enabled: true,
++    installed: true,
++    version: null,
++    status: "ready",
++    auth: { status: "authenticated" },
++    checkedAt,
++    models: [],
++    slashCommands: [],
++    skills: [],
++    ...extra,
++  };
++}
++
++const piId = ProviderInstanceId.make("pi");
++const claudeId = ProviderInstanceId.make("claudeAgent");
++const pi = provider("pi");
++const claude = provider("claudeAgent", { usageLimits: limits });
++const slug = "some-extension/claude-opus-5-6";
++
++describe("resolvePiLimitsLink", () => {
++  it("asks about a new source, whatever it is called", () => {
++    expect(resolvePiLimitsLink(piId, slug, [pi, claude], [], {})).toEqual({
++      source: "some-extension",
++      choices: [claude],
++      choice: undefined,
++    });
++  });
++
++  it("keeps a choice to its own source", () => {
++    const links = { "some-extension": claudeId, "github-copilot": null };
++    const choice = (model: string) =>
++      resolvePiLimitsLink(piId, model, [pi, claude], [], links)?.choice;
++    expect(choice(slug)).toBe(claudeId);
++    expect(choice("github-copilot/claude-opus-5.6")).toBeNull();
++    expect(choice("constructor/model")).toBeUndefined();
++    expect(choice("openrouter/anthropic/claude-opus-5.6")).toBeUndefined();
++  });
++
++  it("trusts the source Pi reports when its name has a slash", () => {
++    const model = { slug: "my/hub/opus", name: "Opus", subProvider: "my/hub", isCustom: false };
++    const reported = provider("pi", { models: [{ ...model, capabilities: null }] });
++    expect(resolvePiLimitsLink(piId, model.slug, [reported, claude], [], {})).toMatchObject({
++      source: "my/hub",
++    });
++  });
++
++  it("offers only enabled providers that report limits", () => {
++    const unsupported = { ...limits, unavailable: { reason: "unsupported" as const } };
++    const others = [
++      provider("opencode"),
++      provider("cursor", { usageLimits: unsupported }),
++      provider("codex", { usageLimits: limits, enabled: false }),
++    ];
++    expect(resolvePiLimitsLink(piId, slug, [pi, ...others], [], {})).toBeNull();
++    expect(resolvePiLimitsLink(piId, slug, [pi, claude, ...others], [], {})?.choices).toEqual([
++      claude,
++    ]);
++  });
++
++  it("offers a provider behind a hub that has accounts for it", () => {
++    const behindHub = provider("claudeAgent", {
++      auth: { status: "authenticated", type: "customEndpoint", endpoint: "http://127.0.0.1:8317" },
++      usageLimits: { ...limits, unavailable: { reason: "unsupported" } },
++    });
++    const hub = (driver: string, origin = "http://127.0.0.1:8317"): UsageLimitSourceSnapshot => ({
++      id: UsageLimitSourceId.make("hub"),
++      kind: "cliproxy",
++      label: "Hub",
++      origin,
++      checkedAt: "2026-12-25T11:00:00.000Z",
++      accounts: [{ id: "a", driver: ProviderDriverKind.make(driver), usageLimits: limits }],
++    });
++    const choices = (source: UsageLimitSourceSnapshot) =>
++      resolvePiLimitsLink(piId, slug, [pi, behindHub], [source], {})?.choices;
++    expect(choices(hub("claudeAgent"))).toEqual([behindHub]);
++    expect(choices(hub("codex"))).toBeUndefined();
++    expect(choices(hub("claudeAgent", "http://elsewhere"))).toBeUndefined();
++    expect(limitsCheckedAt(behindHub, [hub("claudeAgent")])).toBe("2026-12-25T11:00:00.000Z");
++    expect(limitsCheckedAt(claude, [hub("claudeAgent")])).toBe(checkedAt);
++  });
++
++  it("asks again when the linked provider is gone, but not while it has no limits yet", () => {
++    const codex = provider("codex", { usageLimits: limits });
++    const choice = (...providers: ServerProvider[]) =>
++      resolvePiLimitsLink(piId, slug, [pi, codex, ...providers], [], { "some-extension": claudeId })
++        ?.choice;
++    expect(choice()).toBeUndefined();
++    expect(choice(provider("claudeAgent", { enabled: false }))).toBeUndefined();
++    expect(choice(provider("claudeAgent"))).toBe(claudeId);
++  });
++
++  it("knows the logins that always mean one plan", () => {
++    const codex = provider("codex", { usageLimits: limits });
++    const second = { ...codex, instanceId: ProviderInstanceId.make("codex_2") };
++    const choice = (source: string, others: ServerProvider[] = [codex], links = {}) =>
++      resolvePiLimitsLink(piId, `${source}/model`, [pi, claude, ...others], [], links)?.choice;
++    expect(choice("openai-codex")).toBe(codex.instanceId);
++    expect(choice("openai-codex", [])).toBeNull();
++    expect(choice("openai-codex", [codex, second])).toBeUndefined();
++    expect(choice("github-copilot")).toBeNull();
++    // These also take a pay-per-use key.
++    expect(choice("openai")).toBeUndefined();
++    expect(choice("anthropic")).toBeUndefined();
++    expect(choice("openai-codex", [codex], { "openai-codex": null })).toBeNull();
++    expect(choice("github-copilot", [codex], { "github-copilot": claudeId })).toBe(claudeId);
++  });
++
++  it("leaves other providers and models without a source alone", () => {
++    expect(resolvePiLimitsLink(claudeId, "claude-opus-5-6", [pi, claude], [], {})).toBeNull();
++    expect(resolvePiLimitsLink(piId, "default", [pi, claude], [], {})).toBeNull();
++    expect(resolvePiLimitsLink(piId, null, [pi, claude], [], {})).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/PiLimitsLink.logic.ts b/apps/web/src/components/chat/PiLimitsLink.logic.ts
+new file mode 100644
+index 00000000..9142384a
+--- /dev/null
++++ b/apps/web/src/components/chat/PiLimitsLink.logic.ts
+@@ -0,0 +1,94 @@
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
++import type { ServerProvider } from "@t3tools/contracts/server";
++import { instanceHubs } from "@t3tools/shared/usageLimits";
++import * as Schema from "effect/Schema";
++
++/** Whose limits each Pi source spends, as the user chose. Null is none that T3 Code can read. */
++export const PiLimitsLinks = Schema.Record(Schema.String, Schema.NullOr(ProviderInstanceId));
++export type PiLimitsLinks = typeof PiLimitsLinks.Type;
++
++export interface PiLimitsLink {
++  /** Pi's name for where the model comes from, such as `github-copilot`. */
++  readonly source: string;
++  /** The providers whose limits T3 Code can read. */
++  readonly choices: readonly ServerProvider[];
++  /** The user's choice, else what the source implies. Undefined when only the user can tell. */
++  readonly choice: ProviderInstanceId | null | undefined;
++}
++
++/**
++ * Pi logins that always mean one plan, and the kind of provider that reads its limits. Null when no
++ * provider does. Logins that also take a pay-per-use key, such as `openai`, are left out: Pi does
++ * not say which of the two is in use.
++ */
++const PLAN_SOURCES: ReadonlyMap<string, string | null> = new Map([
++  ["openai-codex", "codex"],
++  ["opencode-go", "opencode"],
++  ["github-copilot", null],
++  ["google-ai-ultra", null],
++]);
++
++function impliedChoice(source: string, choices: readonly ServerProvider[]) {
++  const driver = PLAN_SOURCES.get(source);
++  if (driver === undefined) return undefined;
++  const matches = choices.filter((provider) => provider.driver === driver);
++  // Several logins of one kind: only the user knows which one Pi uses.
++  return matches.length > 1 ? undefined : (matches[0]?.instanceId ?? null);
++}
++
++/** The hubs an instance sends its requests through that hold accounts of its own kind. */
++function accountHubs(provider: ServerProvider, sources: UsageLimitSourceSnapshots) {
++  return instanceHubs(provider, sources).filter((hub) =>
++    hub.accounts.some((account) => account.driver === provider.driver),
++  );
++}
++
++/** When the limits shown for a provider were read. Behind a hub, the hub reads them. */
++export function limitsCheckedAt(
++  provider: ServerProvider,
++  sources: UsageLimitSourceSnapshots,
++): string | undefined {
++  const [hub] = accountHubs(provider, sources);
++  return hub?.checkedAt ?? provider.usageLimits?.checkedAt;
++}
++
++/**
++ * Pi says where a model comes from, but seldom which subscription pays for it, so the user can link
++ * the two. Null when the thread is not on Pi, its source is unknown, or there is nothing to link to.
++ */
++export function resolvePiLimitsLink(
++  providerInstanceId: ProviderInstanceId | null,
++  slug: string | null,
++  providers: readonly ServerProvider[],
++  sources: UsageLimitSourceSnapshots,
++  links: PiLimitsLinks,
++): PiLimitsLink | null {
++  const pi = providers.find((provider) => provider.instanceId === providerInstanceId);
++  if (pi?.driver !== "pi" || slug === null) return null;
++  // Both halves of the slug may contain a slash, so prefer the source Pi reported.
++  const source =
++    pi.models.find((model) => model.slug === slug)?.subProvider ??
++    slug.slice(0, Math.max(0, slug.indexOf("/")));
++  if (source === "" || !slug.startsWith(`${source}/`)) return null;
++  const choices = providers.filter(
++    (provider) =>
++      provider.driver !== "pi" &&
++      provider.enabled &&
++      provider.usageLimits !== undefined &&
++      // An instance sent to a hub reads no limits of its own.
++      (provider.usageLimits.unavailable?.reason !== "unsupported" ||
++        accountHubs(provider, sources).length > 0),
++  );
++  if (choices.length === 0) return null;
++  const saved = Object.hasOwn(links, source) ? links[source] : undefined;
++  // An enabled provider without limits may still be starting, so its link stands.
++  const stands =
++    saved == null ||
++    providers.some((provider) => provider.instanceId === saved && provider.enabled);
++  return {
++    source,
++    choices,
++    choice: stands && saved !== undefined ? saved : impliedChoice(source, choices),
++  };
++}
+diff --git a/apps/web/src/components/chat/PiLimitsLink.tsx b/apps/web/src/components/chat/PiLimitsLink.tsx
+new file mode 100644
+index 00000000..925eca03
+--- /dev/null
++++ b/apps/web/src/components/chat/PiLimitsLink.tsx
+@@ -0,0 +1,228 @@
++// oxlint-disable t3code/no-untranslated-copy -- A personal patch, in English only.
++import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
++import type { ServerProvider } from "@t3tools/contracts/server";
++import { ChevronDownIcon, ChevronsUpDownIcon } from "lucide-react";
++import { useEffect, useEffectEvent, type ComponentProps, type ReactNode } from "react";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { serverEnvironment } from "../../state/server";
++import { useAtomCommand } from "../../state/use-atom-command";
++import { providerClients } from "../settings/providerDriverMeta";
++import { Button } from "../ui/button";
++import {
++  Menu,
++  MenuGroup,
++  MenuGroupLabel,
++  MenuPopup,
++  MenuRadioGroup,
++  MenuRadioItem,
++  MenuTrigger,
++} from "../ui/menu";
++import {
++  limitsCheckedAt,
++  PiLimitsLinks,
++  resolvePiLimitsLink,
++  type PiLimitsLink,
++} from "./PiLimitsLink.logic";
++import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
++import { ThreadDetailsControl } from "./ThreadDetailsControl";
++
++type PiLimitsLinkControl = PiLimitsLink & {
++  readonly choose: (choice: ProviderInstanceId | null) => void;
++};
++
++const NO_LINKS: PiLimitsLinks = {};
++const NONE = "none:";
++const RETRY_MS = 60_000;
++
++/** The saved link between a Pi thread's model source and the provider whose limits it spends. */
++export function usePiLimitsLink(input: {
++  readonly environmentId: EnvironmentId;
++  readonly providerInstanceId: ProviderInstanceId | null;
++  readonly model: string | null;
++  readonly providers: readonly ServerProvider[];
++  readonly sources: UsageLimitSourceSnapshots;
++}): PiLimitsLinkControl | null {
++  const [links, setLinks] = useLocalStorage(
++    `t3code:thread-details:pi-limits:${input.environmentId}`,
++    NO_LINKS,
++    PiLimitsLinks,
++  );
++  const link = resolvePiLimitsLink(
++    input.providerInstanceId,
++    input.model,
++    input.providers,
++    input.sources,
++    links,
++  );
++  if (link === null) return null;
++  return {
++    ...link,
++    choose: (choice) => setLinks((current) => ({ ...current, [link.source]: choice })),
++  };
++}
++
++/** Pi's turns report no limits, so the linked provider is asked again, at most every 5 minutes. */
++export function useLinkedLimitsRefresh(input: {
++  readonly environmentId: EnvironmentId;
++  readonly linked: ServerProvider | undefined;
++  readonly sources: UsageLimitSourceSnapshots;
++  readonly usageUpdatedAt: string | undefined;
++}) {
++  const { environmentId, linked, sources, usageUpdatedAt } = input;
++  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
++    reportFailure: false,
++  });
++  const refresh = useEffectEvent((environmentId: EnvironmentId) => {
++    // Shares its cooldown with the Usage page. A failure keeps the last reading.
++    refreshUsageLimits(
++      environmentId,
++      () => refreshProviders({ environmentId, input: { limitsOnly: true, fresh: false } }),
++      true,
++    ).catch(() => undefined);
++  });
++  const instanceId = linked?.instanceId;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks the server for a new reading when the card opens.
++  useEffect(() => {
++    if (instanceId !== undefined) refresh(environmentId);
++  }, [environmentId, instanceId]);
++
++  const checkedAt = linked && limitsCheckedAt(linked, sources);
++  const isBehind =
++    checkedAt !== undefined &&
++    usageUpdatedAt !== undefined &&
++    Date.parse(checkedAt) < Date.parse(usageUpdatedAt);
++  // Keeps asking, because the last turn may have ended within the cooldown.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A timer that asks the server for a new reading.
++  useEffect(() => {
++    if (!isBehind) return;
++    refresh(environmentId);
++    const timer = setInterval(() => refresh(environmentId), RETRY_MS);
++    return () => clearInterval(timer);
++  }, [environmentId, isBehind]);
++}
++
++function PiLimitsChoices({ link }: { readonly link: PiLimitsLinkControl }) {
++  return (
++    <MenuRadioGroup
++      value={link.choice === null ? NONE : (link.choice ?? "")}
++      onValueChange={(value) =>
++        link.choose(link.choices.find(({ instanceId }) => instanceId === value)?.instanceId ?? null)
++      }
++    >
++      {link.choices.map(({ instanceId, driver, displayName }) => {
++        const label = displayName?.trim() || (providerClients.get(driver)?.label ?? driver);
++        return (
++          <MenuRadioItem key={instanceId} value={instanceId} closeOnClick>
++            <span className="flex min-w-0 items-center gap-2">
++              <ProviderInstanceIcon
++                driverKind={driver}
++                displayName={label}
++                iconClassName="size-4"
++              />
++              <span className="truncate">{label}</span>
++            </span>
++          </MenuRadioItem>
++        );
++      })}
++      <MenuRadioItem value={NONE} closeOnClick>
++        <span className="ps-5">None</span>
++      </MenuRadioItem>
++    </MenuRadioGroup>
++  );
++}
++
++function PiLimitsMenu({
++  link,
++  trigger,
++  align,
++}: {
++  readonly link: PiLimitsLinkControl;
++  readonly trigger: ReactNode;
++  readonly align: "start" | "end";
++}) {
++  return (
++    <Menu>
++      {trigger}
++      <MenuPopup align={align}>
++        <MenuGroup>
++          <MenuGroupLabel>Limits for {link.source}</MenuGroupLabel>
++          <PiLimitsChoices link={link} />
++        </MenuGroup>
++      </MenuPopup>
++    </Menu>
++  );
++}
++
++/** The row without a linked provider: a question for a new source, or the answer "None". */
++export function PiLimitsUnlinked({ link }: { readonly link: PiLimitsLinkControl }) {
++  return (
++    <div className="col-span-3 flex h-8 items-center justify-between gap-3 px-2.5">
++      <span className="truncate text-muted-foreground">
++        Limits for <span className="text-foreground">{link.source}</span>
++      </span>
++      <PiLimitsMenu
++        link={link}
++        align="end"
++        trigger={
++          <MenuTrigger
++            render={<Button size="micro" variant="outline" />}
++            aria-label={`${link.choice === null ? "None, change" : "Choose"} limits for ${link.source}`}
++          >
++            {link.choice === null ? "None" : "Choose"}
++            <ChevronDownIcon aria-hidden className="size-3" />
++          </MenuTrigger>
++        }
++      />
++    </div>
++  );
++}
++
++/** What a row's own label needs after it to leave room for the picker laid over it. */
++export const PI_LIMITS_PICKER_SPACE = <span aria-hidden className="w-4 shrink-0" />;
++
++/** The linked provider's name, which opens the menu that changes the link. */
++export function PiLimitsPicker({
++  link,
++  driver,
++  label,
++}: {
++  readonly link: PiLimitsLinkControl;
++  readonly driver: ServerProvider["driver"];
++  readonly label: string;
++}) {
++  return (
++    <PiLimitsMenu
++      link={link}
++      align="start"
++      trigger={
++        <MenuTrigger
++          render={<ThreadDetailsControl className="pointer-events-auto w-auto shrink" />}
++          aria-label={`${label}, change limits for ${link.source}`}
++        >
++          <ProviderInstanceIcon driverKind={driver} displayName={label} iconClassName="size-4" />
++          <span className="flex min-w-0 items-center gap-1.5">
++            <span className="truncate">{label}</span>
++            <ChevronsUpDownIcon aria-hidden className="size-3 text-muted-foreground" />
++          </span>
++        </MenuTrigger>
++      }
++    />
++  );
++}
++
++/** Stands in for the limits while there are none to show, so the link can still be changed. */
++export function PiLimitsStatus({
++  children,
++  ...picker
++}: ComponentProps<typeof PiLimitsPicker> & { readonly children: ReactNode }) {
++  return (
++    <div className="col-span-3 flex h-8 min-w-0 items-center justify-between gap-3 pe-2.5">
++      <PiLimitsPicker {...picker} />
++      <span className="shrink-0 text-muted-foreground">{children}</span>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index c8eb8a21..cc40bd18 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -190,7 +190,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+         if (
+           !(target instanceof Element) ||
+           !event.currentTarget.contains(target) ||
+-          target.closest("input, textarea, [contenteditable], a[href]") ||
++          target.closest("input, textarea, [contenteditable]") ||
++          // Limits link to the Usage page, but their own menu has nothing useful for them.
++          (target.closest("a[href]") && !target.closest("[data-thread-details-limits]")) ||
+           (selection &&
+             !selection.isCollapsed &&
+             (event.currentTarget.contains(selection.anchorNode) ||
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index e4088e3c..b779f959 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -22,7 +22,7 @@ import * as Arr from "effect/Array";
+ import * as Schema from "effect/Schema";
+ import { msg, part, plural, useGT, useMessages } from "gt-react";
+ import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
+-import { useRef, useState, type ReactNode, type RefObject } from "react";
++import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+ 
+ import { useLocalStorage } from "../../hooks/useLocalStorage";
+ import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+@@ -44,6 +44,14 @@ import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+ import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+ import { formatContextWindowCompactionMessage } from "./compaction.logic";
+ import { contextTokenRows } from "./contextTokenRows";
++import {
++  PI_LIMITS_PICKER_SPACE,
++  PiLimitsPicker,
++  PiLimitsUnlinked,
++  PiLimitsStatus,
++  useLinkedLimitsRefresh,
++  usePiLimitsLink,
++} from "./PiLimitsLink";
+ import { promptCacheCountdown } from "./promptCacheCountdown";
+ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+@@ -93,11 +101,12 @@ function openUsageLimits() {
+ 
+ export function ThreadDetailsUsage({
+   environmentId,
+-  providerInstanceId,
++  providerInstanceId: threadInstanceId,
+   model,
+   sources,
++  contextWindow,
+   cwd,
+-}: Omit<ThreadDetailsUsageInput, "contextWindow" | "piSessionFile"> & {
++}: Omit<ThreadDetailsUsageInput, "piSessionFile"> & {
+   readonly environmentId: EnvironmentId;
+   readonly cwd: string | null;
+ }) {
+@@ -107,16 +116,52 @@ export function ThreadDetailsUsage({
+     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS,
+     cwd,
+   );
++  const piLink = usePiLimitsLink({
++    environmentId,
++    providerInstanceId: threadInstanceId,
++    model,
++    providers,
++    sources,
++  });
++  // A linked Pi thread shows the limits of the provider it is linked to.
++  const providerInstanceId = piLink?.choice ?? threadInstanceId;
++  useLinkedLimitsRefresh({
++    environmentId,
++    linked: piLink?.choice
++      ? providers.find((entry) => entry.instanceId === piLink.choice)
++      : undefined,
++    sources,
++    usageUpdatedAt: contextWindow?.updatedAt,
++  });
+   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
+   const limitsRef = useRef<HTMLDivElement>(null);
+   const nowMinute = useNowMinute();
+   const now = Date.parse(`${nowMinute}:00Z`);
+-  const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
+-  const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
++  const resolved = resolveThreadDetailsLimits(
++    providerInstanceId,
++    // The user linked the provider, so a hub shows its accounts rather than those serving Pi's model.
++    piLink?.choice ? null : model,
++    providers,
++    sources,
++    now,
++  );
++  const quotas = resolveThreadHttpQuotas(threadInstanceId, sources);
++  const quotaDriver = providers.find((entry) => entry.instanceId === threadInstanceId)?.driver;
++  // Limits assigned to Pi itself need no link.
++  const isUnlinked = piLink != null && !piLink.choice && !resolved && quotas.length === 0;
+ 
+   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
+   const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
+-  const notice = limits && limitsNotice(limits, m);
++  const instances = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings
++    ?.providerInstances;
++  const usageAccess =
++    providerInstanceId === null ? undefined : instances?.[providerInstanceId]?.usageAccess;
++  // The server keeps asking for access when its first read after "Allow" fails.
++  const readFailed = limits?.needsUsageAccess === true && usageAccess === "allowed";
++  const needsAccess = limits?.needsUsageAccess === true && !readFailed;
++  const notice = readFailed
++    ? "T3 Code is allowed to read these limits, but could not. Check that the agent's sign-in or key still works."
++    : limits && limitsNotice(limits, m);
+   const windows =
+     resolved?.kind === "pool" ? resolved.windows : notice ? [] : (limits?.windows ?? []);
+   const rows = [
+@@ -126,7 +171,7 @@ export function ThreadDetailsUsage({
+       accountLabel: undefined,
+       driver: "members" in window ? window.members[0]?.account.driver : provider?.driver,
+     })),
+-    ...quotas.map((quota) => ({ ...quota, driver: provider?.driver })),
++    ...quotas.map((quota) => ({ ...quota, driver: quotaDriver })),
+   ];
+   const groups = Object.entries(
+     Arr.groupBy(rows, ({ driver, accountLabel }) => JSON.stringify([driver, accountLabel])),
+@@ -160,27 +205,65 @@ export function ThreadDetailsUsage({
+     ]);
+   }
+   const collapsed = collapsedGroups(saved);
+-  if (!resolved && quotas.length === 0) return null;
++  if (piLink && isUnlinked) {
++    return (
++      <ThreadDetailsSection
++        headingId="thread-details-usage-heading"
++        title={gt`Usage limits`}
++        showHeading={false}
++        data-thread-details-compact-rows
++        data-thread-details-limits
++      >
++        <div className="text-xs">
++          <PiLimitsUnlinked link={piLink} />
++        </div>
++      </ThreadDetailsSection>
++    );
++  }
++  const linkedName = provider && {
++    driver: provider.driver,
++    label:
++      provider.displayName?.trim() ||
++      (providerClients.get(provider.driver)?.label ?? provider.driver),
++  };
++  const isLinked = Boolean(piLink?.choice);
++  if (!resolved && quotas.length === 0 && !isLinked) return null;
+ 
+   return (
+     <ThreadDetailsSection
+       headingId="thread-details-usage-heading"
+       title={gt`Usage limits`}
+       showHeading={false}
+-      data-thread-details-compact-rows={
+-        limits?.needsUsageAccess || rows.length === 0 ? true : undefined
+-      }
++      data-thread-details-limits
++      data-thread-details-compact-rows={needsAccess || rows.length === 0 ? true : undefined}
+     >
+       <div
+         ref={limitsRef}
+         className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 gap-y-1 text-xs"
+       >
+-        {limits?.needsUsageAccess && providerInstanceId !== null ? (
++        {needsAccess && providerInstanceId !== null ? (
+           <UsageAccessRow
+             environmentId={environmentId}
+             instanceId={providerInstanceId}
+             providers={providers}
++            {...(isLinked && piLink && linkedName
++              ? { picker: { link: piLink, ...linkedName } }
++              : {})}
+           />
++        ) : isLinked && piLink && linkedName && (notice || !resolved) ? (
++          <PiLimitsStatus link={piLink} {...linkedName}>
++            {notice ? (
++              <Tooltip>
++                <TooltipTrigger render={<span tabIndex={0} />}>{gt`Unavailable`}</TooltipTrigger>
++                <TooltipPopup side="left" className="max-w-64">
++                  {notice}
++                </TooltipPopup>
++              </Tooltip>
++            ) : (
++              // oxlint-disable-next-line t3code/no-untranslated-copy -- A personal patch, in English only.
++              "Not read yet"
++            )}
++          </PiLimitsStatus>
+         ) : notice && quotas.length === 0 ? (
+           <UsageRow
+             label={gt({ context: "usage limits row label" })`Limits`}
+@@ -202,6 +285,9 @@ export function ThreadDetailsUsage({
+           const [weekly] = weeklyLimits;
+           const summary = weekly ? [weekly] : limits.length > 3 ? limits.slice(0, 2) : limits;
+           const overflow = (weekly ? weeklyLimits : limits).length - summary.length;
++          // The provider's name opens the menu, so a linked row holds an unseen copy for the space.
++          const picker =
++            isLinked && piLink && driver && !accountLabel ? { link: piLink, driver, label } : null;
+           return (
+             <Collapsible
+               key={key}
+@@ -209,18 +295,19 @@ export function ThreadDetailsUsage({
+               onOpenChange={(open) =>
+                 setCollapsed((current) => ({ ...collapsedGroups(current), [key]: !open }))
+               }
+-              className="col-span-3 min-w-0"
++              className="relative col-span-3 min-w-0"
+             >
+               <CollapsibleTrigger render={<ThreadDetailsControl />} className="group/limits">
+                 {driver ? (
+                   <ProviderInstanceIcon
+                     driverKind={driver}
+                     displayName={label}
+-                    iconClassName="size-4"
++                    iconClassName={cn("size-4", picker && "opacity-0")}
+                   />
+                 ) : null}
+                 <span className="flex min-w-0 items-baseline gap-1.5">
+-                  <span className="truncate">{label}</span>
++                  <span className={cn("truncate", picker && "opacity-0")}>{label}</span>
++                  {picker ? PI_LIMITS_PICKER_SPACE : null}
+                   {weekly ? (
+                     <span className="truncate text-xs font-normal text-muted-foreground group-aria-expanded/limits:hidden">
+                       {weekly.reading.window.label}
+@@ -275,6 +362,12 @@ export function ThreadDetailsUsage({
+                   />
+                 </span>
+               </CollapsibleTrigger>
++              {picker ? (
++                // Laid over the row, because a button cannot hold another one.
++                <div className="pointer-events-none absolute start-0 top-0 flex max-w-full pe-9">
++                  <PiLimitsPicker {...picker} />
++                </div>
++              ) : null}
+               <CollapsiblePanel>
+                 <div className="mx-px flex flex-wrap gap-x-3 gap-y-1 px-2.5 pt-0.5">
+                   {limits.flatMap(({ key, reading }) => {
+@@ -307,32 +400,37 @@ function UsageAccessRow({
+   environmentId,
+   instanceId,
+   providers,
++  picker,
+ }: {
+   readonly environmentId: EnvironmentId;
+   readonly instanceId: ProviderInstanceId;
+   readonly providers: readonly ServerProvider[];
++  readonly picker?: ComponentProps<typeof PiLimitsPicker>;
+ }) {
+   const gt = useGT();
+   const [open, setOpen] = useState(false);
+   const canAnswer = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+   const provider = providers.find((entry) => entry.instanceId === instanceId);
+   if (provider === undefined) return null;
++  const action = canAnswer ? (
++    <Button size="micro" variant="outline" onClick={() => setOpen(true)}>
++      {gt({ context: "allow reading an agent's usage limits" })`Set up`}
++    </Button>
++  ) : (
++    <span className="text-muted-foreground">{gt`Unavailable`}</span>
++  );
+   return (
+     <>
+-      <div className="col-span-3 grid h-6 grid-cols-subgrid items-center px-2.5">
+-        <span className="text-muted-foreground">
+-          {gt({ context: "usage limits row label" })`Limits`}
+-        </span>
+-        <span className="col-span-2 text-end">
+-          {canAnswer ? (
+-            <Button size="micro" variant="outline" onClick={() => setOpen(true)}>
+-              {gt({ context: "allow reading an agent's usage limits" })`Set up`}
+-            </Button>
+-          ) : (
+-            <span className="text-muted-foreground">{gt`Unavailable`}</span>
+-          )}
+-        </span>
+-      </div>
++      {picker ? (
++        <PiLimitsStatus {...picker}>{action}</PiLimitsStatus>
++      ) : (
++        <div className="col-span-3 grid h-6 grid-cols-subgrid items-center px-2.5">
++          <span className="text-muted-foreground">
++            {gt({ context: "usage limits row label" })`Limits`}
++          </span>
++          <span className="col-span-2 text-end">{action}</span>
++        </div>
++      )}
+       {open ? (
+         <UsageAccessDialog
+           prompts={[
