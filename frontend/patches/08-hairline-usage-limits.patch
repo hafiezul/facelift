@@ -1,0 +1,751 @@
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 4751203b..54b5b30f 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -22,7 +22,14 @@ import * as Arr from "effect/Array";
+ import * as Schema from "effect/Schema";
+ import { msg, part, plural, useGT, useMessages } from "gt-react";
+ import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
+-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
++import {
++  Fragment,
++  useRef,
++  useState,
++  type ComponentProps,
++  type ReactNode,
++  type RefObject,
++} from "react";
+ 
+ import { useLocalStorage } from "../../hooks/useLocalStorage";
+ import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+@@ -64,6 +71,7 @@ import {
+   resolveThreadHttpQuotas,
+ } from "./ThreadDetailsUsage.logic";
+ import { usePiPromptCacheExpiry } from "./usePiPromptCacheExpiry";
++import { collapsedLimitSummary, groupLimitSections } from "./usageLimitsLayout";
+ 
+ const LegacyCollapsedLimitGroups = Schema.Array(Schema.String);
+ const isLegacyCollapsed = Schema.is(LegacyCollapsedLimitGroups);
+@@ -178,18 +186,10 @@ export function ThreadDetailsUsage({
+   ).map(([key, group]) => {
+     const limits = group.map(({ key, window }) => ({
+       key,
+-      reading: limitReading(window, now, showUsed),
++      window,
++      data: limitReading(window, now, showUsed),
+     }));
+-    // Only native Claude windows use seven_day to distinguish the general allowance.
+-    const { driver, accountLabel } = group[0];
+-    const weeklyLimits = limits.filter(
+-      ({ reading }) =>
+-        reading.window.kind === "weekly" &&
+-        (accountLabel !== undefined ||
+-          driver !== "claudeAgent" ||
+-          reading.window.id === "seven_day"),
+-    );
+-    return { key, group, limits, weeklyLimits };
++    return { key, group, limits };
+   });
+   const [saved, setCollapsed] = useLocalStorage(
+     `t3code:thread-details:collapsed-limits:${JSON.stringify([environmentId, providerInstanceId])}`,
+@@ -275,23 +275,22 @@ export function ThreadDetailsUsage({
+             opensUsage
+           />
+         ) : null}
+-        {groups.map(({ key, group, limits, weeklyLimits }) => {
++        {groups.map(({ key, group, limits }) => {
+           const { driver, accountLabel, window: first } = group[0];
+           const pool = "members" in first ? first : null;
+           const label =
+             (driver === provider?.driver && !pool && provider?.displayName?.trim()) ||
+             (driver ? (providerClients.get(driver)?.label ?? driver) : gt`Usage limits`);
+           const count = pool?.columns.length ?? 1;
+-          const [weekly] = weeklyLimits;
+-          const summary = weekly ? [weekly] : limits.length > 3 ? limits.slice(0, 2) : limits;
+-          const overflow = (weekly ? weeklyLimits : limits).length - summary.length;
++          const summary = collapsedLimitSummary(driver, accountLabel, limits);
++          const sections = groupLimitSections(driver, limits);
+           // The provider's name opens the menu, so a linked row holds an unseen copy for the space.
+           const picker =
+             isLinked && piLink && driver && !accountLabel ? { link: piLink, driver, label } : null;
+           return (
+             <Collapsible
+               key={key}
+-              open={!(collapsed[key] ?? Boolean(weekly))}
++              open={!(collapsed[key] ?? true)}
+               onOpenChange={(open) =>
+                 setCollapsed((current) => ({ ...collapsedGroups(current), [key]: !open }))
+               }
+@@ -308,11 +307,6 @@ export function ThreadDetailsUsage({
+                 <span className="flex min-w-0 items-baseline gap-1.5">
+                   <span className={cn("truncate", picker && "opacity-0")}>{label}</span>
+                   {picker ? PI_LIMITS_PICKER_SPACE : null}
+-                  {weekly ? (
+-                    <span className="truncate text-xs font-normal text-muted-foreground group-aria-expanded/limits:hidden">
+-                      {weekly.reading.window.label}
+-                    </span>
+-                  ) : null}
+                   {accountLabel ? (
+                     <span className="truncate text-xs font-normal text-muted-foreground">
+                       {accountLabel}
+@@ -332,21 +326,38 @@ export function ThreadDetailsUsage({
+                   ) : null}
+                 </span>
+                 <span className="ms-auto flex shrink-0 items-center gap-2">
+-                  <span
+-                    className={cn(
+-                      "flex items-center text-xs tabular-nums group-aria-expanded/limits:hidden",
+-                      weekly ? "gap-1.5" : "gap-3",
++                  <span className="flex items-center gap-1.5 text-xs tabular-nums group-aria-expanded/limits:hidden">
++                    {summary.map(
++                      ({ key: itemKey, tag, window, data: { displayed, tone } }, index) => (
++                        <Fragment key={itemKey}>
++                          {index > 0 ? (
++                            <span aria-hidden className="text-muted-foreground/45">
++                              ·
++                            </span>
++                          ) : null}
++                          <span className="inline-flex items-baseline gap-1">
++                            {tag ? (
++                              <span
++                                aria-hidden
++                                className="text-2xs font-normal text-muted-foreground"
++                              >
++                                {tag}
++                              </span>
++                            ) : null}
++                            <span className="sr-only">{window.label} </span>
++                            <span
++                              className={cn(
++                                "font-medium",
++                                limitValueColor(tone),
++                                tone && "light:brightness-85",
++                              )}
++                            >
++                              {displayed}%
++                            </span>
++                          </span>
++                        </Fragment>
++                      ),
+                     )}
+-                  >
+-                    {summary.map(({ key, reading: { window, displayed, tone } }) => (
+-                      <span key={key} className={limitValueColor(tone)}>
+-                        {!weekly && <span className="sr-only">{window.label} </span>}
+-                        {displayed}%
+-                      </span>
+-                    ))}
+-                    {overflow > 0 ? (
+-                      <span className="text-muted-foreground">+{overflow}</span>
+-                    ) : null}
+                   </span>
+                   <span className="sr-only group-aria-expanded/limits:hidden">
+                     {showUsed
+@@ -369,22 +380,37 @@ export function ThreadDetailsUsage({
+                 </div>
+               ) : null}
+               <CollapsiblePanel>
+-                <div className="mx-px flex flex-wrap gap-x-3 gap-y-1 px-2.5 pt-0.5">
+-                  {limits.flatMap(({ key, reading }) => {
+-                    const { weeklyMembers } = reading;
+-                    const props = { anchor: limitsRef, now, showUsed, accountLabel };
+-                    if (!weeklyMembers) {
+-                      return <LimitRow key={key} {...props} reading={reading} />;
+-                    }
+-                    return weeklyMembers.map((member) => (
+-                      <LimitRow
+-                        key={JSON.stringify([key, member.account.key])}
+-                        {...props}
+-                        member={member}
+-                        reading={limitReading(member.window, now, showUsed)}
+-                      />
+-                    ));
+-                  })}
++                <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 gap-y-0.5 pt-0.5 text-xs">
++                  {sections.map((section) => (
++                    <Fragment key={section.key}>
++                      {section.heading ? (
++                        <div className="col-span-3 px-2.5 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground/85 first:pt-0.5">
++                          {section.heading}
++                        </div>
++                      ) : null}
++                      {section.rows.flatMap(({ key: rowKey, label: rowLabel, data: reading }) => {
++                        const { weeklyMembers } = reading;
++                        const props = {
++                          anchor: limitsRef,
++                          now,
++                          showUsed,
++                          accountLabel,
++                          label: rowLabel,
++                        };
++                        if (!weeklyMembers) {
++                          return <LimitRow key={rowKey} {...props} reading={reading} />;
++                        }
++                        return weeklyMembers.map((member) => (
++                          <LimitRow
++                            key={JSON.stringify([rowKey, member.account.key])}
++                            {...props}
++                            member={member}
++                            reading={limitReading(member.window, now, showUsed)}
++                          />
++                        ));
++                      })}
++                    </Fragment>
++                  ))}
+                 </div>
+               </CollapsiblePanel>
+             </Collapsible>
+@@ -641,6 +667,7 @@ function LimitRow({
+   now,
+   accountLabel,
+   showUsed,
++  label,
+ }: {
+   readonly anchor: RefObject<HTMLDivElement | null>;
+   readonly reading: ReturnType<typeof limitReading>;
+@@ -648,11 +675,13 @@ function LimitRow({
+   readonly now: number;
+   readonly accountLabel: string | undefined;
+   readonly showUsed: boolean;
++  readonly label?: string;
+ }) {
+   const gt = useGT();
+   const m = useMessages();
+   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+   const { window, pool, left, displayed, pace, timeLeft, next, ahead, tone } = reading;
++  const displayLabel = label ?? window.label;
+   const accounts = pool?.members.length ?? 1;
+   const from = member ? poolSources({ members: [member] }) : pool && poolSources(pool);
+   const name = member?.account.displayName ?? member?.account.email;
+@@ -692,7 +721,6 @@ function LimitRow({
+       ? gt`${{ label: window.label }}: ${{ left }}% left across ${{ accounts }} accounts`
+       : gt`${{ label: window.label }}: ${{ left }}% left`;
+   const ariaValue = showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`;
+-  const wide = member !== undefined || window.label.length > 9 || window.label.includes("·");
+   return (
+     <Tooltip>
+       <TooltipTrigger
+@@ -706,47 +734,44 @@ function LimitRow({
+               ...timing,
+               ...(account ? [account] : []),
+             ].join(". ")}
+-            className={cn(
+-              "relative isolate flex min-h-8 min-w-[min(7rem,100%)] grow items-center justify-between gap-1 rounded-md px-2 py-1 text-foreground/80 outline-none hover:text-foreground hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-black/[0.06] data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:active:bg-white/[0.12] dark:data-popup-open:bg-white/[0.08]",
+-              wide ? "basis-full" : "basis-[45%]",
+-            )}
++            className="group col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-black/[0.06] data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:active:bg-white/[0.12] dark:data-popup-open:bg-white/[0.08]"
+           />
+         }
+       >
+-        <span
+-          aria-hidden
+-          className="pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-[inherit] bg-foreground/[0.035] dark:bg-foreground/[0.055]"
+-        >
+-          <span
+-            className={cn(
+-              "absolute inset-y-0 start-0",
+-              tone === "error"
+-                ? "bg-error/15"
+-                : tone === "warning"
+-                  ? "bg-warning/15"
+-                  : "bg-foreground/10",
+-            )}
+-            style={{ width: `${displayed}%` }}
+-          />
+-          {tick !== null ? (
+-            <span
+-              className="absolute inset-y-0 w-px border-y-5 border-foreground/50"
+-              style={{ insetInlineStart: `clamp(3px, ${tick}%, calc(100% - 4px))` }}
+-            />
+-          ) : null}
+-        </span>
+-        <span className="flex min-w-0 items-center gap-1.5 wrap-anywhere">
+-          {window.label}
++        <span className="flex max-w-32 min-w-0 items-center gap-1.5 text-muted-foreground group-hover:text-foreground">
++          <span className="truncate">{displayLabel}</span>
+           {chip ? (
+             <AccountChip email={chip} />
+           ) : name ? (
+-            <span className="truncate text-muted-foreground">{name}</span>
++            <span className="truncate text-muted-foreground/80">{name}</span>
++          ) : null}
++        </span>
++        <span className="relative h-[3px] rounded-full bg-muted-foreground/30 dark:bg-muted-foreground/20 forced-colors:outline">
++          {displayed > 0 ? (
++            <span
++              className={cn(
++                "absolute inset-y-0 left-0 rounded-full forced-colors:bg-[Highlight]",
++                tone === "error"
++                  ? "bg-error"
++                  : tone === "warning"
++                    ? "bg-warning"
++                    : "bg-foreground/75",
++              )}
++              style={{ width: `max(${displayed}%, 6px)` }}
++            />
++          ) : null}
++          {tick !== null ? (
++            <span
++              aria-hidden
++              className="absolute -top-[3px] h-[9px] w-px -translate-x-1/2 bg-foreground/75"
++              style={{ left: `clamp(0.5px, ${tick}%, calc(100% - 0.5px))` }}
++            />
+           ) : null}
+         </span>
+         <span
+           className={cn(
+-            "inline-flex shrink-0 items-center gap-0.5 font-medium tabular-nums",
+-            limitValueColor(tone),
++            "inline-flex items-center justify-end gap-0.5 font-medium whitespace-nowrap tabular-nums",
++            tone === null ? "text-foreground/80" : limitValueColor(tone),
+             tone && "light:brightness-85",
+           )}
+         >
+diff --git a/apps/web/src/components/chat/usageLimitsLayout.test.ts b/apps/web/src/components/chat/usageLimitsLayout.test.ts
+new file mode 100644
+index 00000000..18b699dc
+--- /dev/null
++++ b/apps/web/src/components/chat/usageLimitsLayout.test.ts
+@@ -0,0 +1,242 @@
++import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
++import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  collapsedLimitSummary,
++  groupLimitSections,
++  shortCadenceTag,
++  type LimitEntry,
++} from "./usageLimitsLayout";
++
++const claude = ProviderDriverKind.make("claudeAgent");
++const antigravity = ProviderDriverKind.make("antigravity");
++const cursor = ProviderDriverKind.make("cursor");
++
++function entry(window: ServerProviderUsageWindow): LimitEntry<string> {
++  return { key: `${window.kind}:${window.id}`, window, data: window.id };
++}
++
++describe("shortCadenceTag", () => {
++  it("formats hour and day durations and falls back by window kind", () => {
++    expect(
++      shortCadenceTag({
++        id: "five_hour",
++        kind: "session",
++        label: "Session",
++        usedPercent: 40,
++        windowDurationMins: 300,
++      }),
++    ).toBe("5h");
++    expect(
++      shortCadenceTag({
++        id: "seven_day",
++        kind: "weekly",
++        label: "Weekly",
++        usedPercent: 20,
++        windowDurationMins: 10_080,
++      }),
++    ).toBe("7d");
++    expect(
++      shortCadenceTag({
++        id: "primary",
++        kind: "session",
++        label: "Session",
++        usedPercent: 10,
++      }),
++    ).toBe("5h");
++    expect(
++      shortCadenceTag({
++        id: "monthly",
++        kind: "monthly",
++        label: "Monthly",
++        usedPercent: 15,
++        windowDurationMins: 43_200,
++      }),
++    ).toBeNull();
++  });
++});
++
++describe("collapsedLimitSummary", () => {
++  it("shows both 5h and 7d for Claude and skips model-scoped weekly windows", () => {
++    const items = [
++      entry({
++        id: "five_hour",
++        kind: "session",
++        label: "Session",
++        usedPercent: 67,
++        windowDurationMins: 300,
++      }),
++      entry({
++        id: "seven_day_opus",
++        kind: "weekly",
++        label: "Opus weekly",
++        usedPercent: 12,
++        windowDurationMins: 10_080,
++      }),
++      entry({
++        id: "seven_day",
++        kind: "weekly",
++        label: "Weekly",
++        usedPercent: 66,
++        windowDurationMins: 10_080,
++      }),
++      entry({
++        id: "monthly_spend",
++        kind: "monthly",
++        label: "Monthly",
++        usedPercent: 5,
++      }),
++    ];
++
++    expect(
++      collapsedLimitSummary(claude, undefined, items).map(({ tag, data }) => ({ tag, data })),
++    ).toEqual([
++      { tag: "5h", data: "five_hour" },
++      { tag: "7d", data: "seven_day" },
++    ]);
++  });
++
++  it("defaults Antigravity's collapsed summary to the Gemini pool", () => {
++    const items = [
++      entry({
++        id: "gemini-5h",
++        kind: "session",
++        label: "Session",
++        usedPercent: 45,
++        windowDurationMins: 300,
++      }),
++      entry({
++        id: "gemini-7d",
++        kind: "weekly",
++        label: "Weekly",
++        usedPercent: 11,
++        windowDurationMins: 10_080,
++      }),
++      entry({
++        id: "3p-5h",
++        kind: "session",
++        label: "Claude and GPT session",
++        usedPercent: 0,
++        windowDurationMins: 300,
++      }),
++      entry({
++        id: "3p-7d",
++        kind: "weekly",
++        label: "Claude and GPT weekly",
++        usedPercent: 6,
++        windowDurationMins: 10_080,
++      }),
++    ];
++
++    expect(
++      collapsedLimitSummary(antigravity, undefined, items).map(({ tag, data }) => ({ tag, data })),
++    ).toEqual([
++      { tag: "5h", data: "gemini-5h" },
++      { tag: "7d", data: "gemini-7d" },
++    ]);
++  });
++
++  it("falls back cleanly when Antigravity only reports 3p windows", () => {
++    const items = [
++      entry({
++        id: "3p-5h",
++        kind: "session",
++        label: "Claude and GPT session",
++        usedPercent: 40,
++        windowDurationMins: 300,
++      }),
++      entry({
++        id: "3p-7d",
++        kind: "weekly",
++        label: "Claude and GPT weekly",
++        usedPercent: 20,
++        windowDurationMins: 10_080,
++      }),
++    ];
++
++    expect(
++      collapsedLimitSummary(antigravity, undefined, items).map(({ tag, data }) => ({ tag, data })),
++    ).toEqual([
++      { tag: "5h", data: "3p-5h" },
++      { tag: "7d", data: "3p-7d" },
++    ]);
++  });
++
++  it("handles monthly-only providers without duplicate cadence tags", () => {
++    const two = [
++      entry({ id: "autoPercentUsed", kind: "monthly", label: "Cursor Models", usedPercent: 20 }),
++      entry({ id: "apiPercentUsed", kind: "monthly", label: "Other Models", usedPercent: 45 }),
++    ];
++    expect(
++      collapsedLimitSummary(cursor, undefined, two).map(({ tag, data }) => ({ tag, data })),
++    ).toEqual([
++      { tag: null, data: "autoPercentUsed" },
++      { tag: null, data: "apiPercentUsed" },
++    ]);
++
++    const one = [
++      entry({ id: "totalPercentUsed", kind: "monthly", label: "Monthly", usedPercent: 30 }),
++    ];
++    expect(
++      collapsedLimitSummary(cursor, undefined, one).map(({ tag, data }) => ({ tag, data })),
++    ).toEqual([{ tag: "Monthly", data: "totalPercentUsed" }]);
++  });
++});
++
++describe("groupLimitSections", () => {
++  it("groups multi-pool Antigravity windows under Gemini and Claude & GPT with short labels", () => {
++    const items = [
++      entry({ id: "gemini-5h", kind: "session", label: "Session", usedPercent: 45 }),
++      entry({ id: "gemini-7d", kind: "weekly", label: "Weekly", usedPercent: 11 }),
++      entry({ id: "3p-5h", kind: "session", label: "Claude and GPT session", usedPercent: 0 }),
++      entry({ id: "3p-7d", kind: "weekly", label: "Claude and GPT weekly", usedPercent: 6 }),
++    ];
++
++    expect(
++      groupLimitSections(antigravity, items).map(({ heading, rows }) => ({
++        heading,
++        rows: rows.map(({ label, data }) => ({ label, data })),
++      })),
++    ).toEqual([
++      {
++        heading: "Gemini",
++        rows: [
++          { label: "Session", data: "gemini-5h" },
++          { label: "Weekly", data: "gemini-7d" },
++        ],
++      },
++      {
++        heading: "Claude & GPT",
++        rows: [
++          { label: "Session", data: "3p-5h" },
++          { label: "Weekly", data: "3p-7d" },
++        ],
++      },
++    ]);
++  });
++
++  it("omits sub-headings for single-pool Antigravity and non-Antigravity providers", () => {
++    const geminiOnly = [
++      entry({ id: "gemini-5h", kind: "session", label: "Gemini · Session", usedPercent: 20 }),
++      entry({ id: "gemini-7d", kind: "weekly", label: "Gemini · Weekly", usedPercent: 10 }),
++    ];
++    expect(
++      groupLimitSections(antigravity, geminiOnly).map(({ heading, rows }) => ({
++        heading,
++        labels: rows.map((row) => row.label),
++      })),
++    ).toEqual([{ heading: null, labels: ["Session", "Weekly"] }]);
++
++    const claudeItems = [
++      entry({ id: "five_hour", kind: "session", label: "Session", usedPercent: 67 }),
++      entry({ id: "seven_day", kind: "weekly", label: "Weekly", usedPercent: 66 }),
++    ];
++    expect(
++      groupLimitSections(claude, claudeItems).map(({ heading, rows }) => ({
++        heading,
++        labels: rows.map((row) => row.label),
++      })),
++    ).toEqual([{ heading: null, labels: ["Session", "Weekly"] }]);
++  });
++});
+diff --git a/apps/web/src/components/chat/usageLimitsLayout.ts b/apps/web/src/components/chat/usageLimitsLayout.ts
+new file mode 100644
+index 00000000..a534c338
+--- /dev/null
++++ b/apps/web/src/components/chat/usageLimitsLayout.ts
+@@ -0,0 +1,194 @@
++// oxlint-disable t3code/no-untranslated-copy -- A personal patch, in English only.
++import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
++import type { ServerProvider } from "@t3tools/contracts/server";
++import type { LimitPoolWindow } from "@t3tools/shared/usageLimits";
++
++export type LimitWindowLike = ServerProviderUsageWindow | LimitPoolWindow;
++
++export interface LimitEntry<T> {
++  readonly key: string;
++  readonly window: LimitWindowLike;
++  readonly data: T;
++}
++
++export interface CollapsedLimitItem<T> {
++  readonly key: string;
++  readonly tag: string | null;
++  readonly window: LimitWindowLike;
++  readonly data: T;
++}
++
++export interface ExpandedLimitRow<T> {
++  readonly key: string;
++  readonly label: string;
++  readonly window: LimitWindowLike;
++  readonly data: T;
++}
++
++export interface ExpandedLimitSection<T> {
++  readonly key: string;
++  readonly heading: string | null;
++  readonly rows: readonly ExpandedLimitRow<T>[];
++}
++
++interface AntigravityPool {
++  readonly key: string;
++  readonly heading: string;
++}
++
++function windowDurationMins(window: LimitWindowLike): number | undefined {
++  if ("members" in window) {
++    return window.members.find((member) => member.window.windowDurationMins !== undefined)?.window
++      .windowDurationMins;
++  }
++  return window.windowDurationMins;
++}
++
++/** Short cadence label for collapsed summary pairs (e.g. `5h`, `7d`). */
++export function shortCadenceTag(window: LimitWindowLike): string | null {
++  if (window.kind !== "session" && window.kind !== "weekly") return null;
++  const mins = windowDurationMins(window);
++  if (mins !== undefined && mins > 0) {
++    if (mins < 60) return `${mins}m`;
++    if (mins < 1440 && mins % 60 === 0) return `${mins / 60}h`;
++    if (mins >= 1440 && mins % 1440 === 0) return `${mins / 1440}d`;
++  }
++  return window.kind === "session" ? "5h" : "7d";
++}
++
++function antigravityPool(window: Pick<LimitWindowLike, "id" | "label">): AntigravityPool {
++  const label = window.label.trim().toLowerCase();
++  const labelGroup = label.match(/^(.+?)(?: · .+| session| weekly)$/)?.[1]?.trim();
++  const idPrefix = window.id.match(/^(.+)-[^-]+$/)?.[1]?.toLowerCase();
++  if (
++    idPrefix === "gemini" ||
++    idPrefix?.startsWith("gemini-") ||
++    label === "session" ||
++    label === "weekly" ||
++    label.startsWith("gemini ") ||
++    labelGroup?.startsWith("gemini")
++  ) {
++    return { key: "gemini", heading: "Gemini" };
++  }
++  if (
++    idPrefix === "3p" ||
++    idPrefix?.startsWith("3p-") ||
++    label.startsWith("claude and gpt ") ||
++    labelGroup?.includes("claude") ||
++    labelGroup?.includes("gpt")
++  ) {
++    return { key: "3p", heading: "Claude & GPT" };
++  }
++  const raw = labelGroup && labelGroup !== "antigravity" ? labelGroup : (idPrefix ?? window.id);
++  const heading = raw ? `${raw.charAt(0).toUpperCase()}${raw.slice(1)}` : window.label;
++  return { key: raw.toLowerCase() || window.id.toLowerCase(), heading };
++}
++
++function stripAntigravityPoolLabel(window: Pick<LimitWindowLike, "kind" | "label">): string {
++  const trimmed = window.label.trim();
++  const lower = trimmed.toLowerCase();
++  if (window.kind === "session" && (lower === "session" || /(?: |· )session$/.test(lower))) {
++    return "Session";
++  }
++  if (window.kind === "weekly" && (lower === "weekly" || /(?: |· )weekly$/.test(lower))) {
++    return "Weekly";
++  }
++  const stripped = trimmed.replace(/^(?:gemini|claude and gpt|claude & gpt)(?:\s*·\s*|\s+)/i, "");
++  if (!stripped) return trimmed;
++  return `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}`;
++}
++
++function isGeneralWeekly(
++  driver: ServerProvider["driver"] | undefined,
++  accountLabel: string | undefined,
++  window: Pick<LimitWindowLike, "id" | "kind">,
++): boolean {
++  return (
++    window.kind === "weekly" &&
++    (accountLabel !== undefined || driver !== "claudeAgent" || window.id === "seven_day")
++  );
++}
++
++/**
++ * Picks the compact summary items shown when a provider's limits row is collapsed.
++ *
++ * - Prefers the primary session + general weekly pair (`5h XX% · 7d YY%`).
++ * - For Antigravity, defaults to the Gemini pool (falling back only if Gemini windows are absent).
++ * - For providers without session/weekly windows (e.g. monthly plans), shows up to two windows.
++ */
++export function collapsedLimitSummary<T>(
++  driver: ServerProvider["driver"] | undefined,
++  accountLabel: string | undefined,
++  items: readonly LimitEntry<T>[],
++): readonly CollapsedLimitItem<T>[] {
++  if (items.length === 0) return [];
++  const primary =
++    driver === "antigravity"
++      ? (() => {
++          const gemini = items.filter((item) => antigravityPool(item.window).key === "gemini");
++          return gemini.length > 0 ? gemini : items;
++        })()
++      : items;
++
++  const session = primary.find((item) => item.window.kind === "session");
++  const weekly = primary.find((item) => isGeneralWeekly(driver, accountLabel, item.window));
++  if (session || weekly) {
++    return [session, weekly]
++      .filter((item): item is LimitEntry<T> => item !== undefined)
++      .map((item) => ({
++        ...item,
++        tag: shortCadenceTag(item.window),
++      }));
++  }
++
++  const fallback = primary.slice(0, 2);
++  return fallback.map((item) => ({
++    ...item,
++    tag: fallback.length === 1 && item.window.label.length <= 12 ? item.window.label : null,
++  }));
++}
++
++/**
++ * Groups expanded limit rows into aligned sections. Antigravity splits multi-pool windows into
++ * `Gemini` and `Claude & GPT` sub-sections so every row uses short, aligned labels (`Session`, `Weekly`).
++ */
++export function groupLimitSections<T>(
++  driver: ServerProvider["driver"] | undefined,
++  items: readonly LimitEntry<T>[],
++): readonly ExpandedLimitSection<T>[] {
++  if (items.length === 0) return [];
++  if (driver !== "antigravity") {
++    return [
++      {
++        key: "all",
++        heading: null,
++        rows: items.map((item) => ({ ...item, label: item.window.label })),
++      },
++    ];
++  }
++
++  const sections: Array<{
++    readonly key: string;
++    readonly heading: string;
++    readonly rows: ExpandedLimitRow<T>[];
++  }> = [];
++  const byKey = new Map<string, (typeof sections)[number]>();
++  for (const item of items) {
++    const pool = antigravityPool(item.window);
++    let section = byKey.get(pool.key);
++    if (!section) {
++      section = { key: pool.key, heading: pool.heading, rows: [] };
++      byKey.set(pool.key, section);
++      sections.push(section);
++    }
++    section.rows.push({
++      ...item,
++      label: stripAntigravityPoolLabel(item.window),
++    });
++  }
++
++  if (sections.length === 1) {
++    return [{ key: sections[0]!.key, heading: null, rows: sections[0]!.rows }];
++  }
++  return sections;
++}
