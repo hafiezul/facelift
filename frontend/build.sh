@@ -12,6 +12,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 CACHE=$HOME/.cache/facelift
 SRC=$CACHE/t3code # throwaway checkout, reset on every build: never edit it
 OUT=$HOME/.local/share/facelift/frontend
+MCP_OUT=$HOME/.local/share/facelift/mcp # tools for agents, see README.md
 UPSTREAM=https://github.com/pingdotgg/t3code.git
 
 say() { printf 'facelift: %s\n' "$*"; }
@@ -77,10 +78,13 @@ in_web() { cd apps/web && "$@"; }
 [ ${#tests[@]} -eq 0 ] || run test in_web vp test run "${tests[@]}"
 # Nightly source still carries the last stable version, which would not match the app's server.
 run build in_web env APP_VERSION="$VERSION" vp build
+MCP_SRC=src/components/agentTools/mcp/main.ts # gone if someone removes patch 11
+[ ! -f "apps/web/$MCP_SRC" ] || run mcp in_web vp pack "$MCP_SRC" --no-config --format esm --platform node --out-dir "$CACHE/mcp"
 failed=()
 for i in "${!pids[@]}"; do wait "${pids[$i]}" || failed+=("$CACHE/${names[$i]}.log"); done
 [ ${#failed[@]} -eq 0 ] || die "failed, see ${failed[*]}"
 [ -s apps/web/dist/index.html ] || die "the build has no index.html"
+[ ! -f "apps/web/$MCP_SRC" ] || [ -s "$CACHE/mcp/main.mjs" ] || die "the build has no MCP server"
 
 # index.html goes last, so an open window never loads a page whose files are not there yet.
 # Files of older builds stay for a day, for windows that are still open.
@@ -91,4 +95,9 @@ mv -f "$OUT/.index.html.new" "$OUT/index.html"
 (cd "$OUT" && find . -type f -mtime +1 -print) | while IFS= read -r file; do
   [ -e "apps/web/dist/$file" ] || rm -f "$OUT/$file"
 done
+if [ -f "apps/web/$MCP_SRC" ]; then
+  mkdir -p "$MCP_OUT"
+  cp "$CACHE/mcp/main.mjs" "$MCP_OUT/.server.mjs.new"
+  mv -f "$MCP_OUT/.server.mjs.new" "$MCP_OUT/server.mjs"
+fi
 say "built T3 Code $VERSION with ${#patches[@]} patch(es) in $OUT"
