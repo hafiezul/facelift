@@ -1,6 +1,6 @@
 # Idea: Docker panel
 
-Status: researched on 2026-12-25 against T3 Code `v0.1.18-nightly.20261224.6733`. The tab is built as [`04-docker-tab`](../patches/04-docker-tab.patch): the list, ports, Start, Stop, Restart, Logs and Open shell, plus Start all, Restart all, Stop all and Delete all for a stack, sections for volumes, images, builds and networks, and Compose up with an optional rebuild. Add to chat and the details row are not built yet.
+Status: researched on 2026-12-25 against T3 Code `v0.1.18-nightly.20261224.6733`. The tab is built as [`04-docker-tab`](../patches/04-docker-tab.patch): the list, ports, Start, Stop, Restart, Logs and Open shell, plus Start all, Restart all, Stop all and Delete all for a stack, sections for volumes, images, builds and networks, and Compose up with an optional rebuild. Add to chat and the details row are built too.
 
 See and control the containers of the workspace you are in, without leaving T3 Code. It is not meant to replace Docker Desktop or OrbStack.
 
@@ -109,6 +109,6 @@ Not tested: Linux and Windows machines, the installed app, and losing the connec
 1. ~~Prove the helper terminal.~~ Done, see above.
 2. ~~The tab with the list, states, ports, Start, Stop, Restart, Logs and Open shell.~~ Done.
 3. Up, Rebuild and Down.
-4. Add to chat, and the details row.
+4. ~~Add to chat, and the details row.~~ Done. The row shows the tab's last result, so it is missing until the tab has been opened, and its tooltip says how old the result is.
 
 Most of the patch would be new files. It also has to touch `rightPanelStore.ts`, `RightPanelTabs.tsx`, `ChatView.tsx` and the terminal lists, so it will need fixing after T3 Code updates more often than the current patches.

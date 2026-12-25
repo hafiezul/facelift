@@ -11,7 +11,7 @@ index a27a0ea4..3b247ef5 100644
      case "preview":
        return surface.resourceId === null || typeof surface.resourceId === "string";
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 85d27c2f..f3788c60 100644
+index 38ab6b45..2220087b 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -2890,6 +2890,7 @@ export default function ChatView(props: ChatViewProps) {
@@ -126,7 +126,7 @@ index 0933370c..0b27a644 100644
              onAddSideChat={props.onAddSideChat}
              browserAvailable={props.browserAvailable}
 diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
-index 5579c782..02c4fba7 100644
+index 5579c782..29b3d10e 100644
 --- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
 +++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
 @@ -45,6 +45,9 @@ const PreviewPanel = lazyPanel(async () => ({
@@ -139,7 +139,7 @@ index 5579c782..02c4fba7 100644
  const DevicePanel = lazyPanel(async () => ({
    default: (await import("../device/DevicePanel")).DevicePanel,
  }));
-@@ -409,6 +412,17 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+@@ -409,6 +412,18 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
        );
      case "subagents":
        return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
@@ -151,12 +151,37 @@ index 5579c782..02c4fba7 100644
 +            threadRef={threadRef}
 +            workspaceRoot={props.files.workspaceRoot}
 +            visible={visible}
++            onAddToChat={props.terminal.onAddTerminalContext}
 +          />
 +        </Suspense>
 +      );
      case "thread":
        // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
        return (
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+index cc40bd18..05dbef7a 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.tsx
+@@ -48,6 +48,7 @@ import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
+ import { shortcutLabelForCommand } from "../../keybindings";
+ import { cn } from "../../lib/utils";
+ import { SlidersHorizontalIcon } from "lucide-react";
++import { ThreadDetailsDocker } from "../docker/ThreadDetailsDocker";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import {
+   THREAD_DETAILS_PANEL_ICON_CLASS,
+@@ -323,7 +324,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+           ) : null,
+           servers:
+             density === "full" && !props.draftId && visible.servers ? (
+-              <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
++              <>
++                <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
++                <ThreadDetailsDocker threadRef={activeThreadRef} workspaceRoot={props.gitCwd} />
++              </>
+             ) : null,
+           automations:
+             density === "full" && !props.draftId && visible.automations ? (
 diff --git a/apps/web/src/components/chat/useRightPanelActions.ts b/apps/web/src/components/chat/useRightPanelActions.ts
 index 7f0bce5a..51e43c98 100644
 --- a/apps/web/src/components/chat/useRightPanelActions.ts
@@ -433,10 +458,10 @@ index 00000000..6df9859d
 +}
 diff --git a/apps/web/src/components/docker/DockerContainerList.tsx b/apps/web/src/components/docker/DockerContainerList.tsx
 new file mode 100644
-index 00000000..b25926bd
+index 00000000..be53834d
 --- /dev/null
 +++ b/apps/web/src/components/docker/DockerContainerList.tsx
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,545 @@
 +import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 +import {
 +  ChevronDownIcon,
@@ -444,6 +469,7 @@ index 00000000..b25926bd
 +  CirclePauseIcon,
 +  CopyIcon,
 +  ExternalLinkIcon,
++  MessageSquarePlusIcon,
 +  PlayIcon,
 +  RotateCwIcon,
 +  ScrollTextIcon,
@@ -456,6 +482,7 @@ index 00000000..b25926bd
 +
 +import { requestConfirmDialog } from "../../confirmDialog";
 +import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import type { TerminalContextSelection } from "../../lib/terminalContext";
 +import { cn } from "../../lib/utils";
 +import { Button, InlineButton } from "../ui/button";
 +import { MenuItem, MenuSeparator } from "../ui/menu";
@@ -544,14 +571,16 @@ index 00000000..b25926bd
 +
 +type DockerActions = Pick<
 +  ReturnType<typeof useDocker>,
-+  "pending" | "runAction" | "runStackAction" | "deleteContainers" | "openInTerminal"
++  "pending" | "runAction" | "runStackAction" | "deleteContainers" | "openInTerminal" | "readReport"
 +>;
++type AddToChat = (selection: TerminalContextSelection) => void;
 +
 +function ContainerRow(props: {
 +  readonly container: DockerContainer;
 +  readonly stack: DockerStack;
 +  readonly docker: DockerActions;
 +  readonly onOpenPort: (port: number) => void;
++  readonly onAddToChat: AddToChat;
 +}) {
 +  const { container, docker } = props;
 +  const gt = useGT();
@@ -579,6 +608,23 @@ index 00000000..b25926bd
 +      ? gt`Exited with code ${{ code: container.exitCode }}`
 +      : m(STATE_LABELS[state]);
 +  const startError = state === "start-failed" && !pending ? container.error : null;
++
++  const needsHelp = hasFailed(container) || state === "unhealthy" || state === "restarting";
++  const [reading, setReading] = useState(false);
++  const addToChat = async () => {
++    if (reading) return;
++    setReading(true);
++    const text = await docker.readReport(container, title);
++    setReading(false);
++    if (text === null) return;
++    props.onAddToChat({
++      terminalId: `docker-${container.id.slice(0, 12)}`,
++      terminalLabel: title,
++      lineStart: 1,
++      lineEnd: text.split("\n").length,
++      text,
++    });
++  };
 +
 +  const confirmDelete = async () => {
 +    const message = [
@@ -630,18 +676,34 @@ index 00000000..b25926bd
 +          ) : null
 +        }
 +        actions={
-+          <RowActionButton
-+            label={`${actionLabel} ${title}`}
-+            tooltip={actionLabel}
-+            disabled={busy}
-+            onClick={() => docker.runAction(action, container, title)}
-+          >
-+            {action === "stop" ? (
-+              <SquareIcon aria-hidden className="size-3 fill-current" />
-+            ) : (
-+              <PlayIcon aria-hidden className="size-3.5" />
-+            )}
-+          </RowActionButton>
++          <>
++            {needsHelp ? (
++              <RowActionButton
++                label={gt`Add ${{ title }} to chat`}
++                tooltip={gt`Add to chat`}
++                disabled={reading}
++                onClick={() => void addToChat()}
++              >
++                {reading ? (
++                  <Spinner size="xs" />
++                ) : (
++                  <MessageSquarePlusIcon aria-hidden className="size-3.5" />
++                )}
++              </RowActionButton>
++            ) : null}
++            <RowActionButton
++              label={`${actionLabel} ${title}`}
++              tooltip={actionLabel}
++              disabled={busy}
++              onClick={() => docker.runAction(action, container, title)}
++            >
++              {action === "stop" ? (
++                <SquareIcon aria-hidden className="size-3 fill-current" />
++              ) : (
++                <PlayIcon aria-hidden className="size-3.5" />
++              )}
++            </RowActionButton>
++          </>
 +        }
 +        menuLabel={gt`More actions for ${{ title }}`}
 +        menu={
@@ -649,6 +711,10 @@ index 00000000..b25926bd
 +            <MenuItem onClick={showLogs}>
 +              <ScrollTextIcon aria-hidden />
 +              <T>Logs</T>
++            </MenuItem>
++            <MenuItem disabled={reading} onClick={() => void addToChat()}>
++              <MessageSquarePlusIcon aria-hidden />
++              <T>Add to chat</T>
 +            </MenuItem>
 +            <MenuItem
 +              disabled={!running || state === "paused"}
@@ -693,6 +759,7 @@ index 00000000..b25926bd
 +  readonly elsewhere?: boolean;
 +  readonly docker: DockerActions;
 +  readonly onOpenPort: (port: number) => void;
++  readonly onAddToChat: AddToChat;
 +}) {
 +  const { stack, docker, threadTitle } = props;
 +  const gt = useGT();
@@ -845,6 +912,7 @@ index 00000000..b25926bd
 +              stack={stack}
 +              docker={docker}
 +              onOpenPort={props.onOpenPort}
++              onAddToChat={props.onAddToChat}
 +            />
 +          ))}
 +        </ul>
@@ -861,6 +929,7 @@ index 00000000..b25926bd
 +  readonly threads: ReadonlyArray<{ readonly title: string; readonly worktreePath: string | null }>;
 +  readonly docker: DockerActions;
 +  readonly onOpenPort: (port: number) => void;
++  readonly onAddToChat: AddToChat;
 +  /** Null when the thread has no folder to look for Compose files in. */
 +  readonly onComposeUp: (() => void) | null;
 +}) {
@@ -892,6 +961,7 @@ index 00000000..b25926bd
 +      elsewhere={elsewhere}
 +      docker={props.docker}
 +      onOpenPort={props.onOpenPort}
++      onAddToChat={props.onAddToChat}
 +    />
 +  );
 +  return (
@@ -939,10 +1009,10 @@ index 00000000..b25926bd
 +}
 diff --git a/apps/web/src/components/docker/DockerPanel.tsx b/apps/web/src/components/docker/DockerPanel.tsx
 new file mode 100644
-index 00000000..32886373
+index 00000000..5ae76ad8
 --- /dev/null
 +++ b/apps/web/src/components/docker/DockerPanel.tsx
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,152 @@
 +import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
 +import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 +import { useGT } from "gt-react";
@@ -958,6 +1028,7 @@ index 00000000..32886373
 +
 +import { resolveDiscoveredServerUrl } from "../../browser/browserTargetResolver";
 +import { useOpenLink } from "../../browser/useOpenLink";
++import type { TerminalContextSelection } from "../../lib/terminalContext";
 +import { cn } from "../../lib/utils";
 +import { useQuietThreadShells } from "../../state/entities";
 +import { useEnvironmentScope } from "../../state/session";
@@ -978,6 +1049,7 @@ index 00000000..32886373
 +  readonly threadRef: ScopedThreadRef;
 +  readonly workspaceRoot: string | undefined;
 +  readonly visible: boolean;
++  readonly onAddToChat: (selection: TerminalContextSelection) => void;
 +}) {
 +  const { threadRef } = props;
 +  const gt = useGT();
@@ -1058,6 +1130,7 @@ index 00000000..32886373
 +              ({ environmentId }) => environmentId === threadRef.environmentId,
 +            )}
 +            docker={docker}
++            onAddToChat={props.onAddToChat}
 +            onComposeUp={workspaceRoot ? () => setComposing(true) : null}
 +            onOpenPort={(port) => {
 +              const url = resolveDiscoveredServerUrl(
@@ -1719,6 +1792,85 @@ index 00000000..33078aad
 +    </PanelMessage>
 +  );
 +}
+diff --git a/apps/web/src/components/docker/ThreadDetailsDocker.tsx b/apps/web/src/components/docker/ThreadDetailsDocker.tsx
+new file mode 100644
+index 00000000..96dc8744
+--- /dev/null
++++ b/apps/web/src/components/docker/ThreadDetailsDocker.tsx
+@@ -0,0 +1,73 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { T, useGT } from "gt-react";
++import { ContainerIcon } from "lucide-react";
++
++import { useRightPanelStore } from "../../rightPanelStore";
++import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
++import {
++  THREAD_DETAILS_PANEL_ICON_CLASS,
++  THREAD_DETAILS_PANEL_LABEL_CLASS,
++} from "../chat/threadDetailsPanelStyles";
++import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
++import { RelativeTime } from "../RelativeTime";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { groupStacks, hasFailed, isRunning } from "./dockerContainers";
++import { useDockerSnapshots } from "./dockerSnapshot";
++
++/**
++ * How this workspace's containers were doing when the Docker tab last read them. It never reads them
++ * itself: that takes a terminal, which T3 Code apps without this patch would show.
++ */
++export function ThreadDetailsDocker(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly workspaceRoot: string | null;
++}) {
++  const { threadRef } = props;
++  const gt = useGT();
++  const snapshot = useDockerSnapshots((state) => state[threadRef.environmentId]);
++  if (!snapshot?.containers || props.workspaceRoot === null) return null;
++  const containers = groupStacks(
++    snapshot.containers.filter(({ kubernetes }) => !kubernetes),
++    props.workspaceRoot,
++  ).workspace.flatMap((stack) => stack.containers);
++  if (containers.length === 0) return null;
++  const running = containers.filter(isRunning).length;
++  const failed = containers.filter(hasFailed).length;
++  return (
++    <ThreadDetailsSection
++      headingId="thread-details-docker-heading"
++      title={gt`Docker`}
++      showHeading={false}
++    >
++      <div>
++        <SharedTooltipTrigger
++          side="left"
++          label={
++            <T>
++              Checked <RelativeTime timestamp={new Date(snapshot.readAt).toISOString()} />
++            </T>
++          }
++          render={
++            <ThreadDetailsControl
++              size="sm"
++              variant="ghost"
++              part="row"
++              onClick={() => useRightPanelStore.getState().open(threadRef, "docker")}
++            />
++          }
++        >
++          <ContainerIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
++          <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{gt`Docker`}</span>
++          <span className="min-w-0 truncate text-muted-foreground tabular-nums">
++            {gt`${{ running }} of ${{ total: containers.length }} running`}
++          </span>
++          {failed > 0 ? (
++            <span className="ml-auto shrink-0 text-2xs text-destructive tabular-nums">
++              {gt`${{ failed }} failed`}
++            </span>
++          ) : null}
++        </SharedTooltipTrigger>
++      </div>
++    </ThreadDetailsSection>
++  );
++}
 diff --git a/apps/web/src/components/docker/dockerCompose.test.ts b/apps/web/src/components/docker/dockerCompose.test.ts
 new file mode 100644
 index 00000000..eefb7b91
@@ -1932,22 +2084,25 @@ index 00000000..edee3577
 +}
 diff --git a/apps/web/src/components/docker/dockerContainers.test.ts b/apps/web/src/components/docker/dockerContainers.test.ts
 new file mode 100644
-index 00000000..4e6c2b5c
+index 00000000..94d50eea
 --- /dev/null
 +++ b/apps/web/src/components/docker/dockerContainers.test.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,187 @@
 +import { describe, expect, it } from "vite-plus/test";
 +
 +import {
 +  actionCommand,
++  containerReport,
 +  containerState,
 +  containerTitle,
 +  groupStacks,
 +  hasFailed,
++  hasLogsOfThisRun,
 +  hasStartable,
 +  listSucceeded,
 +  logsCommand,
 +  parseContainers,
++  recentLogsCommand,
 +  stackScript,
 +  stackThread,
 +  startErrorReason,
@@ -2089,12 +2244,43 @@ index 00000000..4e6c2b5c
 +    'OCI runtime create failed: error mounting "/w/office/librechat.yaml" to rootfs at "/app/librechat.yaml": mount src=/w/office/librechat.yaml: not a directory: Are you trying to mount a directory onto a file (or vice-versa)?';
 +  expect(startErrorReason(error)).toBe("error mounting librechat.yaml: not a directory");
 +});
++
++describe("containerReport", () => {
++  it("says what failed, with plain log lines", () => {
++    const failed = container({ status: "exited", exitCode: 1 });
++    const report = containerReport(failed, "\u001b[31mboom\u001b[0m\r\nsecond\r\n");
++    expect(report).toContain("Compose service: api (project shop)");
++    expect(report).toContain("State: exited, exit code 1");
++    expect(report.endsWith("Last log lines:\nboom\nsecond")).toBe(true);
++  });
++
++  it("keeps the end of a long log", () => {
++    const report = containerReport(container(), `${"x".repeat(20_000)}\nlast`);
++    expect(report.endsWith("\nlast")).toBe(true);
++    expect(report.length).toBeLessThan(9_000);
++  });
++
++  it("leaves out logs of an earlier run when the container did not start", () => {
++    const failed = container({ status: "exited", exitCode: 127, error: "no such file" });
++    expect(hasLogsOfThisRun(failed)).toBe(false);
++    expect(hasLogsOfThisRun(container({ status: "created" }))).toBe(false);
++    expect(hasLogsOfThisRun(container({ status: "exited", exitCode: 1 }))).toBe(true);
++    const report = containerReport(failed, null);
++    expect(report).toContain("Error: no such file");
++    expect(report).not.toContain("log lines");
++  });
++
++  it("refuses anything that is not an id", () => {
++    expect(recentLogsCommand("a; rm -rf /")).toBeNull();
++    expect(recentLogsCommand("a".repeat(64))).toContain("docker logs --tail 50 aaaa");
++  });
++});
 diff --git a/apps/web/src/components/docker/dockerContainers.ts b/apps/web/src/components/docker/dockerContainers.ts
 new file mode 100644
-index 00000000..8a1ce83d
+index 00000000..729dfac1
 --- /dev/null
 +++ b/apps/web/src/components/docker/dockerContainers.ts
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,354 @@
 +/** One container, as LIST_COMMAND prints it. */
 +export interface DockerContainer {
 +  readonly id: string;
@@ -2223,6 +2409,41 @@ index 00000000..8a1ce83d
 +  return CONTAINER_NAME.test(name)
 +    ? `docker exec -it ${name} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`
 +    : null;
++}
++
++/** How much of a log goes to the chat. */
++const REPORT_LOG_LINES = 50;
++const REPORT_LOG_CHARACTERS = 8_000;
++
++export function recentLogsCommand(id: string): string | null {
++  return CONTAINER_ID.test(id)
++    ? `${DOCKER_PATH}; docker logs --tail ${REPORT_LOG_LINES} ${id}`
++    : null;
++}
++
++/** A container that never started has no logs of that attempt, only of an earlier run. */
++export const hasLogsOfThisRun = (container: DockerContainer) =>
++  containerState(container) !== "start-failed" && container.status !== "created";
++
++/** What an agent needs to look into a container. In English, like everything else it is sent. */
++export function containerReport(container: DockerContainer, logs: string | null): string {
++  const state = containerState(container);
++  const details = [
++    `Docker container: ${container.name}`,
++    `Image: ${container.image}`,
++    container.service && `Compose service: ${container.service} (project ${container.project})`,
++    container.configFiles && `Compose files: ${container.configFiles}`,
++    `State: ${state}${isRunning(container) ? "" : `, exit code ${container.exitCode}`}`,
++    container.error && `Error: ${container.error.trim()}`,
++  ].filter(Boolean);
++  if (logs === null) return details.join("\n");
++  // Colors and other terminal codes, which only cost tokens.
++  const plain = logs
++    .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "")
++    .replace(/\r+\n/g, "\n")
++    .trim();
++  const recent = plain.slice(-REPORT_LOG_CHARACTERS);
++  return [...details, "", "Last log lines:", recent || "(empty)"].join("\n");
 +}
 +
 +type PortBindings = Record<string, ReadonlyArray<{ HostPort?: string }> | null> | null;
@@ -2966,12 +3187,38 @@ index 00000000..3b1c6773
 +    },
 +  };
 +}
+diff --git a/apps/web/src/components/docker/dockerSnapshot.ts b/apps/web/src/components/docker/dockerSnapshot.ts
+new file mode 100644
+index 00000000..ed56c5ec
+--- /dev/null
++++ b/apps/web/src/components/docker/dockerSnapshot.ts
+@@ -0,0 +1,20 @@
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { create } from "zustand";
++
++import type { DockerContainer } from "./dockerContainers";
++
++interface DockerSnapshot {
++  /** Null when Docker gave no list. */
++  readonly containers: ReadonlyArray<DockerContainer> | null;
++  readonly readAt: number;
++}
++
++/** The last list read from each machine, for the details card. */
++export const useDockerSnapshots = create<Readonly<Record<string, DockerSnapshot>>>(() => ({}));
++
++export function publishContainers(
++  environmentId: EnvironmentId,
++  containers: DockerSnapshot["containers"],
++) {
++  useDockerSnapshots.setState({ [environmentId]: { containers, readAt: Date.now() } });
++}
 diff --git a/apps/web/src/components/docker/useDocker.ts b/apps/web/src/components/docker/useDocker.ts
 new file mode 100644
-index 00000000..8d465416
+index 00000000..d0375567
 --- /dev/null
 +++ b/apps/web/src/components/docker/useDocker.ts
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,332 @@
 +import { RegistryContext } from "@effect/atom-react";
 +import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 +import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -2992,19 +3239,23 @@ index 00000000..8d465416
 +import { stackedThreadToast, toastManager } from "../ui/toast";
 +import {
 +  actionCommand,
++  containerReport,
 +  type DockerAction,
 +  type DockerContainer,
 +  type DockerStack,
++  hasLogsOfThisRun,
 +  LIST_COMMAND,
 +  listSucceeded,
 +  parseContainers,
 +  type PendingAction,
++  recentLogsCommand,
 +  type StackAction,
 +  stackScript,
 +  startErrorReason,
 +} from "./dockerContainers";
 +import { deleteScript } from "./dockerResources";
 +import { createDockerShell, type DockerShell, type DockerShellTerminal } from "./dockerShell";
++import { publishContainers } from "./dockerSnapshot";
 +
 +const REFRESH_MS = 5_000;
 +/** `docker stop` alone waits 10 seconds by default, and a Compose file can ask for more. */
@@ -3119,6 +3370,11 @@ index 00000000..8d465416
 +  const load = useEffectEvent(async (shell: DockerShell, isCurrent: () => boolean) => {
 +    const result = await shell.run('eval "$FACELIFT_DOCKER_LIST"');
 +    if (!isCurrent()) return;
++    const containers =
++      result.ok && listSucceeded(result.output, result.exitCode)
++        ? parseContainers(result.output)
++        : null;
++    publishContainers(threadRef.environmentId, containers);
 +    const answer = JSON.stringify(result);
 +    // Most refreshes change nothing, so they render nothing.
 +    if (answer === lastAnswer.current) return;
@@ -3126,8 +3382,8 @@ index 00000000..8d465416
 +    if (!result.ok) {
 +      const detail = result.reason ?? m(msg("Docker did not answer."));
 +      setState({ containers: null, problem: { kind: "failed", detail } });
-+    } else if (listSucceeded(result.output, result.exitCode)) {
-+      setState({ containers: parseContainers(result.output), problem: null });
++    } else if (containers !== null) {
++      setState({ containers, problem: null });
 +    } else {
 +      setState({ containers: null, problem: dockerProblem(result.output, result.exitCode) });
 +    }
@@ -3238,6 +3494,26 @@ index 00000000..8d465416
 +      timeoutMs: STACK_TIMEOUT_MS,
 +    });
 +
++  /** The container's state, error and last log lines, or null after saying why it can't. */
++  const readReport = async (container: DockerContainer, title: string): Promise<string | null> => {
++    const command = hasLogsOfThisRun(container) ? recentLogsCommand(container.id) : null;
++    if (command === null) return containerReport(container, null);
++    const shell = createDockerShell(terminal);
++    const result = await shell.run(command);
++    shell.dispose();
++    if (result.ok && result.exitCode === 0) return containerReport(container, result.output);
++    toastManager.add(
++      stackedThreadToast({
++        type: "error",
++        title: m(msg`Could not read the logs of ${{ title }}`),
++        description: result.ok
++          ? errorReason(result.output)
++          : (result.reason ?? m(msg("Docker did not answer."))),
++      }),
++    );
++    return null;
++  };
++
 +  /** Runs a command in a terminal tab the user keeps. */
 +  const openInTerminal = async (command: string | null) => {
 +    if (command === null) return;
@@ -3271,6 +3547,7 @@ index 00000000..8d465416
 +    runAction,
 +    runStackAction,
 +    deleteContainers,
++    readReport,
 +    openInTerminal: (command: string | null) => void openInTerminal(command),
 +  };
 +}
