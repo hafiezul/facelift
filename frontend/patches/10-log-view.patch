@@ -1,0 +1,3611 @@
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index a187d711..71ff98a9 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -10,6 +10,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
+ import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
+ import { createMemoryStorage, resolveStorage } from "./lib/storage";
+ import { randomUUID } from "./lib/utils";
++import { isLogTarget, logSurfaceId } from "./components/logs/logTarget";
+ import { decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";
+ 
+ export type ClosedView =
+@@ -68,6 +69,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+     case "kubernetes":
+     case "ci":
+       return surface.id === surface.kind;
++    case "log":
++      return isLogTarget(surface.target) && surface.id === logSurfaceId(surface.target);
+     case "preview":
+       return surface.resourceId === null || typeof surface.resourceId === "string";
+     case "file":
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 0ba12139..99d84914 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -44,6 +44,7 @@ import {
+   CircleDotIcon,
+   CirclePlayIcon,
+   ContainerIcon,
++  ScrollTextIcon,
+   ShipWheelIcon,
+   Smartphone,
+   ChevronDown,
+@@ -59,6 +60,7 @@ import {
+   VolumeOffIcon,
+   WorkflowIcon,
+ } from "lucide-react";
++import { logTitle } from "./logs/logTarget";
+ import {
+   type KeyboardEvent as ReactKeyboardEvent,
+   type MouseEvent as ReactMouseEvent,
+@@ -743,6 +745,8 @@ function surfaceTitle(
+       return resolve(msg("Kubernetes"));
+     case "ci":
+       return resolve(msg("CI"));
++    case "log":
++      return logTitle(surface.target);
+     case "device":
+       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
+     case "thread":
+@@ -871,6 +875,8 @@ function SurfaceIcon({
+       return <ShipWheelIcon className="size-3 shrink-0" />;
+     case "ci":
+       return <CirclePlayIcon className="size-3 shrink-0" />;
++    case "log":
++      return <ScrollTextIcon className="size-3 shrink-0" />;
+     case "device":
+       return surface.target?.platform === "ios" ? (
+         <AppleIcon className="size-3 shrink-0" />
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index 5daed1a8..05db2424 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -54,6 +54,9 @@ const KubernetesPanel = lazyPanel(async () => ({
+ const CiPanel = lazyPanel(async () => ({
+   default: (await import("../ci/CiPanel")).CiPanel,
+ }));
++const LogPanel = lazyPanel(async () => ({
++  default: (await import("../logs/LogPanel")).LogPanel,
++}));
+ const DevicePanel = lazyPanel(async () => ({
+   default: (await import("../device/DevicePanel")).DevicePanel,
+ }));
+@@ -453,6 +456,20 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+           />
+         </Suspense>
+       );
++    case "log":
++      return (
++        <Suspense fallback={null}>
++          <LogPanel
++            // One for all log tabs, so the list beside it stays when another log is picked.
++            key={scopedThreadKey(threadRef)}
++            threadRef={threadRef}
++            target={surface.target}
++            workspaceRoot={props.files.workspaceRoot}
++            visible={visible}
++            onAddToChat={props.terminal.onAddTerminalContext}
++          />
++        </Suspense>
++      );
+     case "thread":
+       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
+       return (
+diff --git a/apps/web/src/components/ci/CiPanel.tsx b/apps/web/src/components/ci/CiPanel.tsx
+index 6739c8a4..4a499647 100644
+--- a/apps/web/src/components/ci/CiPanel.tsx
++++ b/apps/web/src/components/ci/CiPanel.tsx
+@@ -18,6 +18,7 @@ import { useThreadShell } from "../../state/entities";
+ import { useEnvironmentScope } from "../../state/session";
+ import { DockerFooter, GROUP_LABEL_CLASS, NEXT_GROUP_CLASS } from "../docker/DockerRows";
+ import { useOpenInTerminal } from "../kubernetes/useKubernetes";
++import { useLogOpener } from "../logs/openLog";
+ import { Button } from "../ui/button";
+ import { CollapsibleSectionHeader, SectionHeaderStatus } from "../ui/collapsible-section-header";
+ import { ScrollArea } from "../ui/scroll-area";
+@@ -242,6 +243,7 @@ export function CiPanel(props: {
+ 
+   const ci = useCiRuns(threadRef, effectiveRoot, effectiveScope, active && effectiveScope !== null);
+   const openInTerminal = useOpenInTerminal(threadRef);
++  const logs = useLogOpener(threadRef);
+   const openLink = useOpenLink(threadRef);
+ 
+   const selectGithub = (repo: string | null) => {
+@@ -375,6 +377,7 @@ export function CiPanel(props: {
+               scope: effectiveScope,
+               pending: ci.pending,
+               openInTerminal,
++              logs,
+               openLink,
+               runAction: ci.runAction,
+               readReport: ci.readReport,
+diff --git a/apps/web/src/components/ci/CiRows.tsx b/apps/web/src/components/ci/CiRows.tsx
+index d832584b..ed948917 100644
+--- a/apps/web/src/components/ci/CiRows.tsx
++++ b/apps/web/src/components/ci/CiRows.tsx
+@@ -13,6 +13,7 @@ import {
+   RotateCwIcon,
+   ScrollTextIcon,
+   SquareIcon,
++  SquareTerminalIcon,
+   TriangleAlertIcon,
+ } from "lucide-react";
+ import { useState } from "react";
+@@ -22,6 +23,8 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+ import type { TerminalContextSelection } from "../../lib/terminalContext";
+ import { cn } from "../../lib/utils";
+ import { DockerRow, RowActionButton } from "../docker/DockerRows";
++import type { LogTarget } from "../logs/logTarget";
++import type { LogOpener } from "../logs/openLog";
+ import { InlineButton } from "../ui/button";
+ import { MenuItem, MenuSeparator } from "../ui/menu";
+ import { Spinner } from "../ui/spinner";
+@@ -36,14 +39,28 @@ export interface CiRowTools {
+   readonly scope: CiScope;
+   readonly pending: ReadonlyMap<string, CiActionKind>;
+   readonly openInTerminal: (command: string | null) => void;
++  readonly logs: LogOpener;
+   readonly openLink: (url: string) => Promise<void>;
+   readonly runAction: (run: CiRun, action: CiActionKind) => Promise<void>;
+   readonly readReport: (run: CiRun, jobs: ReadonlyArray<CiJob> | null) => Promise<string | null>;
+   readonly onAddToChat: (selection: TerminalContextSelection) => void;
+ }
+ 
++const logOf = (tools: CiRowTools, run: CiRun): LogTarget => ({
++  source: "ci",
++  root: tools.root,
++  scope: tools.scope,
++  run: {
++    id: run.id,
++    workflow: run.workflow,
++    number: run.number,
++    level: run.level,
++    url: run.url,
++  },
++});
++
+ /** Shape + color encode run and job state, matching Docker and Kubernetes rows. */
+-function CiLevelIcon({ level, busy }: { level: CiLevel; busy?: boolean }) {
++export function CiLevelIcon({ level, busy }: { level: CiLevel; busy?: boolean }) {
+   if (busy) return <Spinner size="xs" />;
+   if (level === "failed") {
+     return <TriangleAlertIcon aria-hidden className="size-3.5 text-destructive" />;
+@@ -90,16 +107,6 @@ function RunDetails(props: {
+   }
+ 
+   const jobs = detail.value;
+-  const firstFailedLogId =
+-    jobs.find((job) => (job.level === "failed" || job.level === "warning") && job.logId)?.logId ??
+-    jobs.find((job) => job.logId)?.logId ??
+-    null;
+-  const logsCmd = terminalLogsCommand({
+-    scope: tools.scope,
+-    runId: run.id,
+-    mode: run.level === "failed" ? "failed-logs" : "logs",
+-    logId: firstFailedLogId,
+-  });
+ 
+   return (
+     <div className="flex flex-col gap-1.5 pt-0.5 pr-2 pb-2 pl-8 select-text">
+@@ -158,11 +165,9 @@ function RunDetails(props: {
+             {props.addingToChat ? gt`Reading logs…` : gt`Add to chat`}
+           </InlineButton>
+         ) : null}
+-        {logsCmd ? (
+-          <InlineButton onClick={() => tools.openInTerminal(logsCmd)}>
+-            <T>Logs</T>
+-          </InlineButton>
+-        ) : null}
++        <InlineButton onClick={() => tools.logs.open(logOf(tools, run))}>
++          <T>Logs</T>
++        </InlineButton>
+         {run.url ? (
+           <InlineButton onClick={() => void tools.openLink(run.url!)}>
+             <T>Open in browser</T>
+@@ -231,14 +236,8 @@ export function CiRunRow(props: {
+     run.provider === "github" && isActive
+       ? terminalLogsCommand({ scope: tools.scope, runId: run.id, mode: "watch" })
+       : null;
+-  const failedLogsCmd =
+-    run.provider === "github"
+-      ? terminalLogsCommand({
+-          scope: tools.scope,
+-          runId: run.id,
+-          mode: isProblem ? "failed-logs" : "logs",
+-        })
+-      : null;
++  const log = logOf(tools, run);
++  const showLogs = () => tools.logs.open(log);
+   const canRerun = run.provider === "github" || run.definitionId !== null;
+ 
+   return (
+@@ -246,6 +245,7 @@ export function CiRunRow(props: {
+       <DockerRow
+         icon={<CiLevelIcon level={run.level} busy={busy} />}
+         title={run.workflow}
++        selected={tools.logs.isShown(log)}
+         expanded={open}
+         onClick={() => setOpen((shown) => !shown)}
+         beside={<span>{run.number}</span>}
+@@ -274,56 +274,56 @@ export function CiRunRow(props: {
+         }
+         status={statusText ? <span className="whitespace-nowrap">{statusText}</span> : null}
+         actions={
+-          isProblem ? (
+-            <RowActionButton
+-              label={gt`Add ${{ workflow: run.workflow }} failure to chat`}
+-              tooltip={gt`Add to chat`}
+-              disabled={readingReport}
+-              onClick={() => void addToChat(null)}
+-            >
+-              {readingReport ? (
+-                <Spinner size="xs" />
+-              ) : (
+-                <MessageSquarePlusIcon aria-hidden className="size-3.5" />
+-              )}
+-            </RowActionButton>
+-          ) : watchCmd ? (
++          <>
+             <RowActionButton
+-              label={gt`Watch ${{ workflow: run.workflow }}`}
+-              tooltip={gt`Watch in terminal`}
++              label={gt`Show logs of ${{ workflow: run.workflow }}`}
++              tooltip={gt`Logs`}
+               disabled={false}
+-              onClick={() => tools.openInTerminal(watchCmd)}
++              onClick={showLogs}
+             >
+               <ScrollTextIcon aria-hidden className="size-3.5" />
+             </RowActionButton>
+-          ) : canRerun && !isActive ? (
+-            <RowActionButton
+-              label={gt`Rerun ${{ workflow: run.workflow }}`}
+-              tooltip={run.provider === "github" ? gt`Rerun` : gt`Queue pipeline`}
+-              disabled={busy}
+-              onClick={() => void tools.runAction(run, "rerun")}
+-            >
+-              <RotateCwIcon aria-hidden className="size-3.5" />
+-            </RowActionButton>
+-          ) : null
++            {isProblem ? (
++              <RowActionButton
++                label={gt`Add ${{ workflow: run.workflow }} failure to chat`}
++                tooltip={gt`Add to chat`}
++                disabled={readingReport}
++                onClick={() => void addToChat(null)}
++              >
++                {readingReport ? (
++                  <Spinner size="xs" />
++                ) : (
++                  <MessageSquarePlusIcon aria-hidden className="size-3.5" />
++                )}
++              </RowActionButton>
++            ) : canRerun && !isActive ? (
++              <RowActionButton
++                label={gt`Rerun ${{ workflow: run.workflow }}`}
++                tooltip={run.provider === "github" ? gt`Rerun` : gt`Queue pipeline`}
++                disabled={busy}
++                onClick={() => void tools.runAction(run, "rerun")}
++              >
++                <RotateCwIcon aria-hidden className="size-3.5" />
++              </RowActionButton>
++            ) : null}
++          </>
+         }
+         menuLabel={gt`More actions for ${{ title: `${run.workflow} ${run.number}` }}`}
+         menu={
+           <>
++            <MenuItem onClick={showLogs}>
++              <ScrollTextIcon aria-hidden />
++              <T>Logs</T>
++            </MenuItem>
+             <MenuItem disabled={readingReport} onClick={() => void addToChat(null)}>
+               <MessageSquarePlusIcon aria-hidden />
+               <T>Add to chat</T>
+             </MenuItem>
+             {watchCmd ? (
+               <MenuItem onClick={() => tools.openInTerminal(watchCmd)}>
+-                <ScrollTextIcon aria-hidden />
++                <SquareTerminalIcon aria-hidden />
+                 <T>Watch in terminal</T>
+               </MenuItem>
+-            ) : failedLogsCmd ? (
+-              <MenuItem onClick={() => tools.openInTerminal(failedLogsCmd)}>
+-                <ScrollTextIcon aria-hidden />
+-                {isProblem ? <T>Failed logs</T> : <T>Logs</T>}
+-              </MenuItem>
+             ) : null}
+             {run.url ? (
+               <MenuItem onClick={() => void tools.openLink(run.url!)}>
+diff --git a/apps/web/src/components/ci/ciCommands.ts b/apps/web/src/components/ci/ciCommands.ts
+index b1b3c5e4..3be3624c 100644
+--- a/apps/web/src/components/ci/ciCommands.ts
++++ b/apps/web/src/components/ci/ciCommands.ts
+@@ -204,6 +204,41 @@ const GH_FAILED_LOGS_SCRIPT = [
+ const AZ_FAILED_LOGS_SCRIPT =
+   'az devops invoke --area build --resource logs --route-parameters project="$FL_PROJECT" buildId="$FL_RUN_ID" logId="$FL_LOG_ID" --org "$FL_ORG" --api-version 7.1 --query value -o tsv --only-show-errors | tail -n 60';
+ 
++/** The hidden terminal keeps 512 KB, so the end of a longer log is read. */
++const LOG_TAIL = "tail -c 400000";
++
++const AZ_STEP_LOG_SCRIPT = AZ_FAILED_LOGS_SCRIPT.replace("tail -n 60", LOG_TAIL);
++
++/** The log of one step. */
++export function stepLogEnv(
++  scope: CiScope,
++  runId: string,
++  logId: string,
++): Record<string, string> | null {
++  if (scope.provider !== "azure") return null;
++  const env = failedLogsTailEnv("", scope, runId, logId);
++  return env && { ...env, FL_CMD: AZ_STEP_LOG_SCRIPT };
++}
++
++const GH_JOB_LOG_SCRIPT = [
++  GH_AUTH_PREFIX,
++  'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++  `if [ -n "$FL_REPO" ]; then gh run view -R "$FL_REPO" --job "$FL_JOB_ID" --log | ${LOG_TAIL}`,
++  `else gh run view --job "$FL_JOB_ID" --log | ${LOG_TAIL}`,
++  "fi",
++].join("\n");
++
++/** The log of a whole GitHub job, which is there once the job is finished. */
++export function jobLogEnv(
++  root: string,
++  scope: CiScope,
++  jobId: string,
++): Record<string, string> | null {
++  if (scope.provider !== "github") return null;
++  const env = runDetailEnv(root, scope, jobId);
++  return env && { ...env, FL_JOB_ID: jobId, FL_CMD: GH_JOB_LOG_SCRIPT };
++}
++
+ export function failedLogsTailEnv(
+   root: string,
+   scope: CiScope,
+diff --git a/apps/web/src/components/ci/ciState.test.ts b/apps/web/src/components/ci/ciState.test.ts
+index cf2ba2c8..3e25ff8f 100644
+--- a/apps/web/src/components/ci/ciState.test.ts
++++ b/apps/web/src/components/ci/ciState.test.ts
+@@ -11,6 +11,7 @@ import {
+   parseAzureProjects,
+   parseAzureRuns,
+   parseAzureTimeline,
++  parseCiLogJobs,
+   parseDetectOutput,
+   parseGithubRepoFromRemote,
+   parseGithubRunJobs,
+@@ -19,15 +20,9 @@ import {
+ 
+ describe("ciState", () => {
+   it("parses GitHub remotes including custom github-* SSH host aliases", () => {
+-    expect(parseGithubRepoFromRemote("git@github.com:octo/site.git")).toBe(
+-      "octo/site",
+-    );
+-    expect(parseGithubRepoFromRemote("https://github.com/octo/app.git")).toBe(
+-      "octo/app",
+-    );
+-    expect(parseGithubRepoFromRemote("git@github-work:acme/shop-api.git")).toBe(
+-      "acme/shop-api",
+-    );
++    expect(parseGithubRepoFromRemote("git@github.com:octo/site.git")).toBe("octo/site");
++    expect(parseGithubRepoFromRemote("https://github.com/octo/app.git")).toBe("octo/app");
++    expect(parseGithubRepoFromRemote("git@github-work:acme/shop-api.git")).toBe("acme/shop-api");
+     expect(parseGithubRepoFromRemote("https://git.example.com/scm/shop/shop-api.git")).toBeNull();
+   });
+ 
+@@ -266,6 +261,62 @@ describe("ciState", () => {
+     expect(parseAzurePipelineLookup("")).toEqual({ orgs: [], matches: [] });
+   });
+ 
++  it("lists every step of a run's jobs in order for the log view", () => {
++    const at = (second: number) => `2026-12-25T15:01:${second}Z`;
++    const [github] = parseCiLogJobs(
++      "github",
++      JSON.stringify({
++        jobs: [
++          {
++            databaseId: 7,
++            name: "build",
++            status: "completed",
++            conclusion: "failure",
++            startedAt: at(10),
++            completedAt: at(30),
++            steps: [
++              { name: "Test", status: "completed", conclusion: "failure", startedAt: at(12) },
++              { name: "Deploy", status: "completed", conclusion: "skipped", startedAt: at(20) },
++            ],
++          },
++        ],
++      }),
++    );
++    expect(github).toMatchObject({ id: "7", level: "failed", durationSeconds: 20 });
++    expect(github!.steps).toMatchObject([
++      { key: "0", name: "Test", level: "failed", startedAt: at(12) },
++      // Its start time must not claim lines of the step before it.
++      { key: "1", name: "Deploy", level: "cancelled", startedAt: null },
++    ]);
++
++    const task = (order: number, name: string, result: string, log: number | null) => ({
++      id: name,
++      parentId: "job",
++      type: "Task",
++      name,
++      order,
++      state: "completed",
++      result,
++      log: log === null ? null : { id: log },
++    });
++    const [azure] = parseCiLogJobs(
++      "azure",
++      JSON.stringify({
++        records: [
++          task(3, "Upload", "skipped", null),
++          task(2, "terraform apply", "failed", 22),
++          { id: "job", type: "Job", name: "Apply", state: "completed", result: "failed" },
++          task(1, "Download", "succeeded", 21),
++        ],
++      }),
++    );
++    expect(azure!.steps.map(({ name, logId }) => [name, logId])).toEqual([
++      ["Download", "21"],
++      ["terraform apply", "22"],
++      ["Upload", null],
++    ]);
++  });
++
+   it("parses GitHub jobs, classifies CLI problems, and formats chat reports safely", () => {
+     const jobs = parseGithubRunJobs(
+       JSON.stringify({
+diff --git a/apps/web/src/components/ci/ciState.ts b/apps/web/src/components/ci/ciState.ts
+index 87f89e2b..bc99a07b 100644
+--- a/apps/web/src/components/ci/ciState.ts
++++ b/apps/web/src/components/ci/ciState.ts
+@@ -595,6 +595,93 @@ export function parseAzureTimeline(output: string): ReadonlyArray<CiJob> {
+   return sortJobs(jobs);
+ }
+ 
++export interface CiLogStep {
++  /** Its place in the job. */
++  readonly key: string;
++  readonly name: string;
++  readonly level: CiLevel;
++  readonly startedAt: string | null;
++  readonly durationSeconds: number | null;
++  /** Where Azure keeps the step's log. GitHub has one log per job. */
++  readonly logId: string | null;
++}
++
++export interface CiLogJob {
++  readonly id: string;
++  readonly name: string;
++  readonly level: CiLevel;
++  readonly durationSeconds: number | null;
++  readonly steps: ReadonlyArray<CiLogStep>;
++}
++
++export const isUnfinished = ({ level }: { readonly level: CiLevel }) =>
++  level === "running" || level === "queued";
++
++const idText = (value: unknown): string =>
++  typeof value === "number" || typeof value === "string" ? String(value) : "";
++const records = (value: unknown): ReadonlyArray<Record<string, unknown>> =>
++  Array.isArray(value) ? value.map(asRecord).filter((item) => item !== null) : [];
++
++/** A run's jobs in the order they ran, each with all its steps. */
++export function parseCiLogJobs(provider: CiProviderKind, output: string): ReadonlyArray<CiLogJob> {
++  const parsed = asRecord(extractJsonPayload(output));
++  if (provider === "github") {
++    return records(parsed?.jobs).map((job) => {
++      const [start, end] = [asNullableString(job.startedAt), asNullableString(job.completedAt)];
++      const level = githubLevel(asString(job.status), asString(job.conclusion));
++      return {
++        id: idText(job.databaseId),
++        name: asString(job.name) || "Job",
++        level,
++        durationSeconds: isUnfinished({ level }) ? null : durationBetween(start, end),
++        steps: records(job.steps).map((step, index) => {
++          const conclusion = asString(step.conclusion);
++          // A skipped step has a start too, but no lines.
++          const startedAt = conclusion === "skipped" ? null : asNullableString(step.startedAt);
++          return {
++            key: String(index),
++            name: asString(step.name) || "Step",
++            level: githubLevel(asString(step.status), conclusion),
++            startedAt,
++            durationSeconds: durationBetween(startedAt, asNullableString(step.completedAt)),
++            logId: null,
++          };
++        }),
++      };
++    });
++  }
++  const timeline = records(parsed?.records).toSorted(
++    (left, right) => Number(left.order ?? 0) - Number(right.order ?? 0),
++  );
++  const timing = (record: Record<string, unknown>) => ({
++    name: asString(record.name) || "Step",
++    level: azureLevel(asString(record.state), asString(record.result)),
++    startedAt: asNullableString(record.startTime),
++    durationSeconds: durationBetween(
++      asNullableString(record.startTime),
++      asNullableString(record.finishTime),
++    ),
++    logId: idText(asRecord(record.log)?.id) || null,
++  });
++  return timeline
++    .filter(({ type }) => type === "Job")
++    .toSorted((left, right) =>
++      asString(left.startTime || "9").localeCompare(asString(right.startTime || "9")),
++    )
++    .map((job) => {
++      const { name, level, durationSeconds, ...own } = timing(job);
++      const tasks = timeline.filter(({ type, parentId }) => type === "Task" && parentId === job.id);
++      const steps = tasks.length > 0 ? tasks : own.logId === null ? [] : [job];
++      return {
++        id: asString(job.id),
++        name,
++        level,
++        durationSeconds,
++        steps: steps.map((step, index) => ({ key: String(index), ...timing(step) })),
++      };
++    });
++}
++
+ export function parseAzureProjects(output: string): ReadonlyArray<string> {
+   const parsed = extractJsonPayload(output);
+   const items = Array.isArray(parsed)
+diff --git a/apps/web/src/components/docker/DockerContainerList.tsx b/apps/web/src/components/docker/DockerContainerList.tsx
+index be53834d..9197a8aa 100644
+--- a/apps/web/src/components/docker/DockerContainerList.tsx
++++ b/apps/web/src/components/docker/DockerContainerList.tsx
+@@ -35,7 +35,6 @@ import {
+   hasGeneratedName,
+   hasStartable,
+   isRunning,
+-  logsCommand,
+   opensInBrowser,
+   type PendingAction,
+   shellCommand,
+@@ -107,7 +106,13 @@ function StateIcon({ container, busy }: { container: DockerContainer; busy: bool
+ 
+ type DockerActions = Pick<
+   ReturnType<typeof useDocker>,
+-  "pending" | "runAction" | "runStackAction" | "deleteContainers" | "openInTerminal" | "readReport"
++  | "pending"
++  | "runAction"
++  | "runStackAction"
++  | "deleteContainers"
++  | "logs"
++  | "openInTerminal"
++  | "readReport"
+ >;
+ type AddToChat = (selection: TerminalContextSelection) => void;
+ 
+@@ -137,7 +142,8 @@ function ContainerRow(props: {
+   const webPorts = running ? container.ports.filter(opensInBrowser) : [];
+   const otherPorts = running ? container.ports.filter((port) => !opensInBrowser(port)) : [];
+   const [firstPort, ...morePorts] = webPorts;
+-  const showLogs = () => docker.openInTerminal(logsCommand(container.name));
++  const log = { source: "docker", container: container.name, title } as const;
++  const showLogs = () => docker.logs.open(log);
+   const status = pending
+     ? m(PENDING_LABELS[pending])
+     : state === "exited"
+@@ -184,6 +190,7 @@ function ContainerRow(props: {
+         description={[status, startError].filter(Boolean).join(". ")}
+         tooltip={startError}
+         onClick={showLogs}
++        selected={docker.logs.isShown(log)}
+         beside={
+           running && container.ports.length > 0 ? (
+             <>
+diff --git a/apps/web/src/components/docker/DockerPanel.tsx b/apps/web/src/components/docker/DockerPanel.tsx
+index 5ae76ad8..2d2054e9 100644
+--- a/apps/web/src/components/docker/DockerPanel.tsx
++++ b/apps/web/src/components/docker/DockerPanel.tsx
+@@ -19,6 +19,7 @@ import { useQuietThreadShells } from "../../state/entities";
+ import { useEnvironmentScope } from "../../state/session";
+ import { Spinner } from "../ui/spinner";
+ import { Toggle, ToggleGroup } from "../ui/toggle-group";
++import { useComposeUp } from "../logs/useComposeUp";
+ import { DockerComposeDialog } from "./DockerComposeDialog";
+ import { DockerContainerList } from "./DockerContainerList";
+ import { groupStacks } from "./dockerContainers";
+@@ -45,6 +46,7 @@ export function DockerPanel(props: {
+   const [section, setSection] = useState<Section>("container");
+   const [composing, setComposing] = useState(false);
+   const docker = useDocker(threadRef, active);
++  const composeUp = useComposeUp(threadRef);
+   const resources = useDockerResources(
+     threadRef,
+     active && section !== "container" ? section : null,
+@@ -133,7 +135,7 @@ export function DockerPanel(props: {
+             containers={all}
+             workspaceContainers={workspaceContainers}
+             resources={resources}
+-            openInTerminal={docker.openInTerminal}
++            logs={docker.logs}
+           />
+         )}
+       </div>
+@@ -143,7 +145,7 @@ export function DockerPanel(props: {
+           root={workspaceRoot}
+           containers={all}
+           workspaceContainers={workspaceContainers}
+-          onRun={docker.openInTerminal}
++          onRun={composeUp}
+           onClose={() => setComposing(false)}
+         />
+       ) : null}
+diff --git a/apps/web/src/components/docker/DockerResourceList.tsx b/apps/web/src/components/docker/DockerResourceList.tsx
+index 8e0e84d5..15f23c99 100644
+--- a/apps/web/src/components/docker/DockerResourceList.tsx
++++ b/apps/web/src/components/docker/DockerResourceList.tsx
+@@ -13,13 +13,13 @@ import { requestConfirmDialog } from "../../confirmDialog";
+ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+ import { cn } from "../../lib/utils";
+ import { RelativeTime } from "../RelativeTime";
++import type { LogOpener } from "../logs/openLog";
+ import { Button } from "../ui/button";
+ import { MenuItem } from "../ui/menu";
+ import { ScrollArea } from "../ui/scroll-area";
+ import { Spinner } from "../ui/spinner";
+ import type { DockerContainer } from "./dockerContainers";
+ import {
+-  buildLogsCommand,
+   canDelete,
+   type DockerResource,
+   formatBytes,
+@@ -87,7 +87,7 @@ function ResourceRow(props: {
+   readonly kind: ResourceKind;
+   readonly item: DockerResource;
+   readonly resources: Resources;
+-  readonly openInTerminal: (command: string | null) => void;
++  readonly logs: LogOpener;
+ }) {
+   const { kind, item, resources } = props;
+   const gt = useGT();
+@@ -104,6 +104,9 @@ function ResourceRow(props: {
+     ),
+   ].join(", ");
+ 
++  const log = { source: "docker-build", build: item.id, title } as const;
++  const showLogs = () => props.logs.open(log);
++
+   const confirmDelete = async () => {
+     const question = gt`Delete "${{ title }}"?`;
+     if (
+@@ -125,7 +128,8 @@ function ResourceRow(props: {
+         {...(kind === "build"
+           ? {
+               label: gt`Show logs of build ${{ title }}`,
+-              onClick: () => props.openInTerminal(buildLogsCommand(item.id)),
++              onClick: showLogs,
++              selected: props.logs.isShown(log),
+             }
+           : {})}
+         status={
+@@ -160,7 +164,7 @@ function ResourceRow(props: {
+         menu={
+           <>
+             {kind === "build" ? (
+-              <MenuItem onClick={() => props.openInTerminal(buildLogsCommand(item.id))}>
++              <MenuItem onClick={showLogs}>
+                 <ScrollTextIcon aria-hidden />
+                 <T>Logs</T>
+               </MenuItem>
+@@ -196,7 +200,7 @@ function ResourceGroup(props: {
+   readonly first: boolean;
+   readonly items: ReadonlyArray<DockerResource>;
+   readonly resources: Resources;
+-  readonly openInTerminal: (command: string | null) => void;
++  readonly logs: LogOpener;
+ }) {
+   const { kind, items, resources } = props;
+   const gt = useGT();
+@@ -268,7 +272,7 @@ function ResourceGroup(props: {
+             kind={kind}
+             item={item}
+             resources={resources}
+-            openInTerminal={props.openInTerminal}
++            logs={props.logs}
+           />
+         ))}
+       </ul>
+@@ -310,7 +314,7 @@ export function DockerResourceList(props: {
+   readonly containers: ReadonlyArray<DockerContainer>;
+   readonly workspaceContainers: ReadonlyArray<DockerContainer>;
+   readonly resources: Resources;
+-  readonly openInTerminal: (command: string | null) => void;
++  readonly logs: LogOpener;
+ }) {
+   const { kind, resources } = props;
+   const gt = useGT();
+@@ -354,7 +358,7 @@ export function DockerResourceList(props: {
+               first={index === 0 && !showsCache}
+               items={members}
+               resources={resources}
+-              openInTerminal={props.openInTerminal}
++              logs={props.logs}
+             />
+           ))}
+         </div>
+diff --git a/apps/web/src/components/docker/DockerRows.tsx b/apps/web/src/components/docker/DockerRows.tsx
+index 33078aad..b6aafcb3 100644
+--- a/apps/web/src/components/docker/DockerRows.tsx
++++ b/apps/web/src/components/docker/DockerRows.tsx
+@@ -27,6 +27,8 @@ export function DockerRow(props: {
+   readonly label?: string;
+   readonly description?: string;
+   readonly expanded?: boolean;
++  /** What it opens is on screen next to the list. */
++  readonly selected?: boolean;
+   readonly tooltip?: string | null;
+   /** Right after the title, and clickable by itself. */
+   readonly beside?: ReactNode;
+@@ -76,7 +78,11 @@ export function DockerRow(props: {
+   ) : null;
+   return (
+     <div
+-      className="group/docker-row relative flex w-full items-center gap-2 rounded-md py-1 pr-2 hover:bg-accent/60"
++      aria-current={props.selected || undefined}
++      className={cn(
++        "group/docker-row relative flex w-full items-center gap-2 rounded-md py-1 pr-2 hover:bg-accent/60",
++        props.selected && "bg-accent",
++      )}
+       style={{ paddingLeft: `${0.5 + (props.depth ?? 0) * 1.5}rem` }}
+       onContextMenu={(event) => {
+         event.preventDefault();
+diff --git a/apps/web/src/components/docker/dockerContainers.ts b/apps/web/src/components/docker/dockerContainers.ts
+index 729dfac1..df857c33 100644
+--- a/apps/web/src/components/docker/dockerContainers.ts
++++ b/apps/web/src/components/docker/dockerContainers.ts
+@@ -79,7 +79,7 @@ export function listSucceeded(output: string, exitCode: number): boolean {
+ }
+ 
+ const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
+-const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
++export const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+ 
+ /** These end up in a shell, so anything that is not a plain id or name is refused. */
+ export function actionCommand(action: DockerAction, id: string): string | null {
+diff --git a/apps/web/src/components/docker/dockerShell.test.ts b/apps/web/src/components/docker/dockerShell.test.ts
+index 0a1185d5..f9ea9ba1 100644
+--- a/apps/web/src/components/docker/dockerShell.test.ts
++++ b/apps/web/src/components/docker/dockerShell.test.ts
+@@ -6,7 +6,7 @@ import { createDockerShell } from "./dockerShell";
+ function fakeTerminal(respond?: (write: number) => "quit" | undefined) {
+   const opened: Array<Record<string, string>> = [];
+   const closed: string[] = [];
+-  const listeners = new Map<string, (text: string, ended: boolean) => void>();
++  const listeners = new Map<string, (text: string, ended: boolean, endOffset: number) => void>();
+   let writes = 0;
+   return {
+     opened,
+@@ -21,22 +21,23 @@ function fakeTerminal(respond?: (write: number) => "quit" | undefined) {
+         const listener = listeners.get(id)!;
+         // The terminal shows what was typed before it runs.
+         let text = `facelift-docker>${data}\n`;
+-        listener(text, false);
++        listener(text, false, text.length);
+         writes += 1;
+         if (respond?.(writes) === "quit") {
+-          listener(text, true);
++          listener(text, true, text.length);
+           return true;
+         }
+         const run = /FLB (\d+)#/.exec(data)![1];
+         text += `\r\nFLB${run}#\r\nanswer ${run}\r\r\n`;
+-        listener(text, false);
+-        listener(`${text}\r\nFLE${run}#7#\r\n`, false);
++        listener(text, false, text.length);
++        text += `\r\nFLE${run}#7#\r\n`;
++        listener(text, false, text.length);
+         return true;
+       },
+       close: (id: string) => void closed.push(id),
+-      watch: (id: string, listener: (text: string, ended: boolean) => void) => {
++      watch: (id: string, listener: (text: string, ended: boolean, endOffset: number) => void) => {
+         listeners.set(id, listener);
+-        listener("facelift-docker>", false);
++        listener("facelift-docker>", false, "facelift-docker>".length);
+         return () => listeners.delete(id);
+       },
+     },
+diff --git a/apps/web/src/components/docker/dockerShell.ts b/apps/web/src/components/docker/dockerShell.ts
+index 3b1c6773..7e56578b 100644
+--- a/apps/web/src/components/docker/dockerShell.ts
++++ b/apps/web/src/components/docker/dockerShell.ts
+@@ -5,9 +5,9 @@ import { FACELIFT_TERMINAL_PREFIX } from "../../state/hiddenTerminals";
+  * T3 Code's server cannot run a command and hand back its output, so this types commands into a
+  * terminal of its own, which every terminal list leaves out.
+  */
+-const PROMPT = "facelift-docker>";
++export const PROMPT = "facelift-docker>";
+ 
+-const SHELL_ENV = {
++export const SHELL_ENV = {
+   // The user's own shell would run their startup files first.
+   T3CODE_TERMINAL_SHELL: "/bin/sh",
+   // Without this each command lands in the user's ~/.bash_history and pushes theirs out.
+@@ -17,17 +17,20 @@ const SHELL_ENV = {
+   TMOUT: "60",
+ };
+ 
+-const PROMPT_TIMEOUT_MS = 5_000;
++export const PROMPT_TIMEOUT_MS = 5_000;
+ 
+ export interface DockerShellTerminal {
+   /** Null when it opened, else why it didn't. */
+   readonly open: (terminalId: string, env: Record<string, string>) => Promise<string | null>;
+   readonly write: (terminalId: string, data: string) => Promise<boolean>;
+   readonly close: (terminalId: string) => void;
+-  /** Reports everything printed so far, right away and after each change. */
++  /**
++   * Reports everything printed so far, right away and after each change. The terminal drops the
++   * oldest text once there is too much, so `endOffset` says how much was printed in all.
++   */
+   readonly watch: (
+     terminalId: string,
+-    listener: (text: string, ended: boolean) => void,
++    listener: (text: string, ended: boolean, endOffset: number) => void,
+   ) => () => void;
+ }
+ 
+diff --git a/apps/web/src/components/docker/useDocker.ts b/apps/web/src/components/docker/useDocker.ts
+index d0375567..ff1ccef8 100644
+--- a/apps/web/src/components/docker/useDocker.ts
++++ b/apps/web/src/components/docker/useDocker.ts
+@@ -32,6 +32,7 @@ import {
+   stackScript,
+   startErrorReason,
+ } from "./dockerContainers";
++import { useLogOpener } from "../logs/openLog";
+ import { deleteScript } from "./dockerResources";
+ import { createDockerShell, type DockerShell, type DockerShellTerminal } from "./dockerShell";
+ import { publishContainers } from "./dockerSnapshot";
+@@ -120,10 +121,14 @@ export function useDockerTerminal(threadRef: ScopedThreadRef) {
+           input: { threadId: threadRef.threadId, terminalId },
+         }),
+         (result) => {
+-          if (AsyncResult.isFailure(result)) return listener("", true);
++          if (AsyncResult.isFailure(result)) return listener("", true, 0);
+           if (!AsyncResult.isSuccess(result) || result.value.version === 0) return;
+           const { status, output } = result.value;
+-          listener(terminalOutputText(output), status !== "running" && status !== "starting");
++          listener(
++            terminalOutputText(output),
++            status !== "running" && status !== "starting",
++            output.nextOffset,
++          );
+         },
+         { immediate: true },
+       ),
+@@ -138,6 +143,7 @@ export function useDockerTerminal(threadRef: ScopedThreadRef) {
+ export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
+   const m = useMessages();
+   const { terminal, actions } = useDockerTerminal(threadRef);
++  const logs = useLogOpener(threadRef);
+   const [state, setState] = useState<DockerState>({ containers: null, problem: null });
+   const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(() => new Map());
+   const lastAnswer = useRef<string | null>(null);
+@@ -327,6 +333,7 @@ export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
+     runStackAction,
+     deleteContainers,
+     readReport,
++    logs,
+     openInTerminal: (command: string | null) => void openInTerminal(command),
+   };
+ }
+diff --git a/apps/web/src/components/kubernetes/KubernetesPanel.tsx b/apps/web/src/components/kubernetes/KubernetesPanel.tsx
+index 91c82a6d..2ab9de1f 100644
+--- a/apps/web/src/components/kubernetes/KubernetesPanel.tsx
++++ b/apps/web/src/components/kubernetes/KubernetesPanel.tsx
+@@ -13,6 +13,7 @@ import { DockerFooter, GROUP_LABEL_CLASS, NEXT_GROUP_CLASS } from "../docker/Doc
+ import { Button, InlineButton } from "../ui/button";
+ import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+ import { ScrollArea } from "../ui/scroll-area";
++import { useLogOpener } from "../logs/openLog";
+ import { Spinner } from "../ui/spinner";
+ import type { KubernetesScope } from "./kubernetesCommands";
+ import { AppRow, PodRow, type RowTools } from "./KubernetesRows";
+@@ -25,12 +26,7 @@ import {
+   type KubernetesSetup,
+   podState,
+ } from "./kubernetesState";
+-import {
+-  type KubernetesReading,
+-  useKubernetesList,
+-  useKubernetesSetup,
+-  useOpenInTerminal,
+-} from "./useKubernetes";
++import { type KubernetesReading, useKubernetesList, useKubernetesSetup } from "./useKubernetes";
+ import { useProblemText } from "./useProblemText";
+ 
+ const RememberedScope = Schema.NullOr(
+@@ -110,7 +106,7 @@ export function KubernetesPanel(props: {
+     ? remembered
+     : null;
+   const cluster = useKubernetesList(threadRef, scope, known?.argoNamespaces ?? NO_NAMES, active);
+-  const openInTerminal = useOpenInTerminal(threadRef);
++  const logs = useLogOpener(threadRef);
+ 
+   if (!allowed) {
+     return (
+@@ -165,7 +161,7 @@ export function KubernetesPanel(props: {
+             reading={cluster.answer.value}
+             setup={setup.answer.value}
+             scope={scope}
+-            tools={{ threadRef, context: scope.context, openInTerminal }}
++            tools={{ threadRef, context: scope.context, logs }}
+             onShowAll={() => setScope({ context: scope.context, namespace: null })}
+           />
+         )}
+diff --git a/apps/web/src/components/kubernetes/KubernetesRows.tsx b/apps/web/src/components/kubernetes/KubernetesRows.tsx
+index 64f06d5f..76587330 100644
+--- a/apps/web/src/components/kubernetes/KubernetesRows.tsx
++++ b/apps/web/src/components/kubernetes/KubernetesRows.tsx
+@@ -17,9 +17,10 @@ import { type ReactNode, useState } from "react";
+ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+ import { cn } from "../../lib/utils";
+ import { DockerRow, RowActionButton } from "../docker/DockerRows";
++import type { LogTarget } from "../logs/logTarget";
++import type { LogOpener } from "../logs/openLog";
+ import { MenuItem, MenuSeparator } from "../ui/menu";
+ import { Spinner } from "../ui/spinner";
+-import { logsCommand } from "./kubernetesCommands";
+ import {
+   appEvents,
+   type AppGroup,
+@@ -39,7 +40,7 @@ import { useProblemText } from "./useProblemText";
+ export interface RowTools {
+   readonly threadRef: ScopedThreadRef;
+   readonly context: string;
+-  readonly openInTerminal: (command: string | null) => void;
++  readonly logs: LogOpener;
+ }
+ 
+ /** The shape says the state too, for anyone who can't tell the colors apart. */
+@@ -172,22 +173,24 @@ export function PodRow(props: {
+     withLogs.find(({ name }) => name === state.container) ??
+     withLogs.find(({ init }) => !init) ??
+     withLogs[0];
++  const logOf = (container: string, previous: boolean): LogTarget => ({
++    source: "kubernetes",
++    context: tools.context,
++    namespace: pod.namespace,
++    pod: pod.name,
++    container,
++    containers: withLogs.map(({ name, last }) => ({ name, restarted: last !== null })),
++    previous,
++  });
+   const showLogs = (container: string, previous: boolean) =>
+-    tools.openInTerminal(
+-      logsCommand({
+-        context: tools.context,
+-        namespace: pod.namespace,
+-        pod: pod.name,
+-        container,
+-        previous,
+-      }),
+-    );
++    tools.logs.open(logOf(container, previous));
+   return (
+     <li>
+       <DockerRow
+         depth={depth}
+         icon={<LevelIcon level={state.level} />}
+         title={pod.name}
++        selected={tools.logs.isShown(logOf("", false))}
+         expanded={open}
+         description={[reason, state.message].filter(Boolean).join(". ")}
+         onClick={() => setOpen((shown) => !shown)}
+diff --git a/apps/web/src/components/kubernetes/kubernetesCommands.ts b/apps/web/src/components/kubernetes/kubernetesCommands.ts
+index 0fb08e2c..a68f9e3d 100644
+--- a/apps/web/src/components/kubernetes/kubernetesCommands.ts
++++ b/apps/web/src/components/kubernetes/kubernetesCommands.ts
+@@ -136,7 +136,8 @@ const CONTEXTS_TEMPLATE = [
+ ].join("");
+ 
+ // A server started from the Dock may not have these on its PATH.
+-const SETUP = `${DOCKER_PATH}:~/.rd/bin`;
++export const KUBECTL_PATH = `${DOCKER_PATH}:~/.rd/bin`;
++const SETUP = KUBECTL_PATH;
+ /** Nothing to type into: a login that asks for a password fails instead of waiting for one. */
+ const KUBECTL = `${SETUP}
+ k() { kubectl --context="$FACELIFT_K8S_CONTEXT" --request-timeout=10s "$@" </dev/null; }`;
+@@ -237,10 +238,17 @@ export function logsCommand(input: {
+   readonly container: string;
+   /** The run before the last restart, which is where a crash says why. */
+   readonly previous: boolean;
++  readonly tail?: number;
++  readonly timestamps?: boolean;
+ }): string | null {
+   const { context, namespace, pod, container } = input;
+   if (!/^[^'\\\u0000-\u001f\u007f]+$/.test(context)) return null;
+   if (!isNamespace(namespace) || !OBJECT_NAME.test(pod) || !isNamespace(container)) return null;
+-  const mode = input.previous ? "--previous --tail=500" : "--follow --tail=200";
++  const tail = input.tail ?? (input.previous ? 500 : 200);
++  const mode = [
++    input.previous ? "--previous" : "--follow",
++    `--tail=${tail}`,
++    ...(input.timestamps ? ["--timestamps"] : []),
++  ].join(" ");
+   return `kubectl --context='${context}' --namespace=${namespace} logs ${mode} --container=${container} ${pod}`;
+ }
+diff --git a/apps/web/src/components/logs/LogBody.tsx b/apps/web/src/components/logs/LogBody.tsx
+new file mode 100644
+index 00000000..42ec43d6
+--- /dev/null
++++ b/apps/web/src/components/logs/LogBody.tsx
+@@ -0,0 +1,237 @@
++import { T, useGT } from "gt-react";
++import { ChevronDownIcon } from "lucide-react";
++import { memo, type ReactNode, useEffect, useRef, useState } from "react";
++
++import { observeResize } from "../../lib/observeResize";
++import { cn } from "../../lib/utils";
++import { Button } from "../ui/button";
++import type { LogLine } from "./logLines";
++import { LogSelectionToolbar, selectionIn } from "./LogSelectionToolbar";
++
++export interface LogView {
++  readonly query: string;
++  /** The found line that is being looked at. */
++  readonly current: number | null;
++  readonly errorsOnly: boolean;
++  readonly times: boolean;
++  readonly wrap: boolean;
++}
++
++export interface LogGroup {
++  readonly key: string;
++  readonly header?: ReactNode;
++  readonly lines: ReadonlyArray<LogLine>;
++}
++
++const BLOCK = 100;
++const LINE_HEIGHT = 18;
++/** This close to the end still counts as reading the newest lines. */
++const NEAR_END = 24;
++
++const clock = new Intl.DateTimeFormat(undefined, {
++  hour: "2-digit",
++  minute: "2-digit",
++  second: "2-digit",
++  hourCycle: "h23",
++});
++
++function Marked({ text, query }: { readonly text: string; readonly query: string }) {
++  if (query === "") return text;
++  const parts: ReactNode[] = [];
++  const lower = text.toLowerCase();
++  let from = 0;
++  for (let at = lower.indexOf(query); at >= 0; at = lower.indexOf(query, from)) {
++    parts.push(text.slice(from, at));
++    parts.push(
++      <mark key={at} className="rounded-xs bg-warning/40 text-inherit">
++        {text.slice(at, at + query.length)}
++      </mark>,
++    );
++    from = at + query.length;
++  }
++  parts.push(text.slice(from));
++  return parts;
++}
++
++interface BlockProps {
++  readonly lines: ReadonlyArray<LogLine>;
++  readonly view: LogView;
++}
++
++/** Lines never change, so a block with the same ends is the same block. */
++const sameBlock = (before: BlockProps, after: BlockProps) => {
++  const within = ({ lines, view }: BlockProps) =>
++    view.current !== null && view.current >= lines[0]!.n && view.current <= lines.at(-1)!.n
++      ? view.current
++      : null;
++  return (
++    before.lines.length === after.lines.length &&
++    before.lines[0] === after.lines[0] &&
++    before.lines.at(-1) === after.lines.at(-1) &&
++    before.view.query === after.view.query &&
++    before.view.errorsOnly === after.view.errorsOnly &&
++    before.view.times === after.view.times &&
++    before.view.wrap === after.view.wrap &&
++    within(before) === within(after)
++  );
++};
++
++const LogBlock = memo(function LogBlock({ lines, view }: BlockProps) {
++  const shown = view.errorsOnly ? lines.filter(({ level }) => level === "error") : lines;
++  if (shown.length === 0) return null;
++  return (
++    <div
++      // Off screen, the browser skips the work of laying these out.
++      className={cn(view.wrap && "[content-visibility:auto]")}
++      style={{ containIntrinsicSize: `auto ${shown.length * LINE_HEIGHT}px` }}
++    >
++      {shown.map((line) => (
++        <div
++          key={line.n}
++          data-log-line={line.n}
++          className={cn(
++            "flex min-h-[18px] gap-2.5 border-l-2 border-transparent px-2.5",
++            line.level === "error" && "border-destructive bg-destructive/8 text-destructive",
++            line.level === "warning" && "border-warning",
++            line.n === view.current && "bg-warning/16",
++          )}
++        >
++          {view.times && line.at ? (
++            <time dateTime={line.at} className="shrink-0 text-muted-foreground/70 tabular-nums">
++              {clock.format(new Date(line.at))}
++            </time>
++          ) : null}
++          <span
++            className={cn(
++              "min-w-0",
++              view.wrap ? "wrap-anywhere whitespace-pre-wrap" : "whitespace-pre",
++            )}
++          >
++            <Marked text={line.text} query={view.query} />
++          </span>
++        </div>
++      ))}
++    </div>
++  );
++}, sameBlock);
++
++/** Blocks start at round numbers, so dropping old lines leaves the others as they were. */
++function blocksOf(lines: ReadonlyArray<LogLine>): ReadonlyArray<ReadonlyArray<LogLine>> {
++  const blocks: Array<Array<LogLine>> = [];
++  let current = -1;
++  for (const line of lines) {
++    const block = Math.floor(line.n / BLOCK);
++    if (block !== current) {
++      blocks.push([]);
++      current = block;
++    }
++    blocks.at(-1)!.push(line);
++  }
++  return blocks;
++}
++
++export function LogBody(props: {
++  readonly groups: ReadonlyArray<LogGroup>;
++  readonly view: LogView;
++  /** Keeps the newest line in sight until the user scrolls away from it. */
++  readonly follow: boolean;
++  /** Scrolled to once it appears. */
++  readonly reveal?: number | null;
++  readonly empty: ReactNode;
++  readonly onAddToChat: (from: number, to: number) => void;
++}) {
++  const { groups, view, follow } = props;
++  const gt = useGT();
++  const frame = useRef<HTMLDivElement>(null);
++  const scroller = useRef<HTMLDivElement>(null);
++  const content = useRef<HTMLDivElement>(null);
++  const atEnd = useRef(true);
++  const lastTop = useRef(0);
++  const [away, setAway] = useState(false);
++  const target = view.current ?? props.reveal ?? null;
++
++  // Lines that were off screen get their real height only once they show, so this watches the height
++  // itself rather than the lines.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the DOM scrolled to the newest line as the content grows.
++  useEffect(() => {
++    const element = content.current;
++    if (!follow || !element) return;
++    return observeResize(element, () => {
++      const view = scroller.current;
++      // Scrolling would move the lines out from under a selection being made.
++      if (atEnd.current && view && !selectionIn(view)) view.scrollTop = view.scrollHeight;
++    });
++  }, [follow]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the DOM to the line that was asked for.
++  useEffect(() => {
++    if (target === null) return;
++    const line = frame.current?.querySelector(`[data-log-line="${target}"]`);
++    if (!line) return;
++    atEnd.current = false;
++    line.scrollIntoView({ block: "center" });
++  }, [target]);
++
++  const hasLines = groups.some(
++    ({ header, lines }) =>
++      header !== undefined ||
++      (view.errorsOnly ? lines.some(({ level }) => level === "error") : lines.length > 0),
++  );
++  return (
++    <div ref={frame} className="relative min-h-0 flex-1">
++      <div
++        ref={scroller}
++        dir="ltr"
++        role="log"
++        aria-live="off"
++        aria-label={gt`Log lines`}
++        // Lets the keyboard scroll it.
++        tabIndex={0}
++        className="h-full overflow-auto py-1.5 font-mono text-xs/[18px] outline-none select-text"
++        onScroll={(event) => {
++          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
++          // New lines can arrive before the event for the last jump to the end does; only moving up
++          // is the user leaving.
++          atEnd.current =
++            scrollHeight - scrollTop - clientHeight < NEAR_END ||
++            (atEnd.current && scrollTop >= lastTop.current);
++          lastTop.current = scrollTop;
++          setAway(!atEnd.current);
++        }}
++      >
++        <div ref={content} className={cn(hasLines ? !view.wrap && "w-max min-w-full" : "h-full")}>
++          {hasLines
++            ? groups.map((group) => (
++                <div key={group.key}>
++                  {group.header}
++                  {blocksOf(group.lines).map((lines) => (
++                    <LogBlock key={Math.floor(lines[0]!.n / BLOCK)} lines={lines} view={view} />
++                  ))}
++                </div>
++              ))
++            : props.empty}
++        </div>
++      </div>
++      <LogSelectionToolbar scroller={scroller} onAddToChat={props.onAddToChat} />
++      {follow && away ? (
++        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center py-1.5">
++          <Button
++            className="pointer-events-auto"
++            size="xs"
++            variant="glass"
++            onPointerDown={(event) => event.preventDefault()}
++            onClick={() => {
++              atEnd.current = true;
++              setAway(false);
++              const element = scroller.current;
++              if (element) element.scrollTop = element.scrollHeight;
++            }}
++          >
++            <ChevronDownIcon className="size-3.5" />
++            <T>Scroll to end</T>
++          </Button>
++        </div>
++      ) : null}
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/logs/LogPanel.tsx b/apps/web/src/components/logs/LogPanel.tsx
+new file mode 100644
+index 00000000..dd0daa6e
+--- /dev/null
++++ b/apps/web/src/components/logs/LogPanel.tsx
+@@ -0,0 +1,584 @@
++import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { part, plural, T, useGT } from "gt-react";
++import {
++  ChevronRightIcon,
++  CopyIcon,
++  ExternalLinkIcon,
++  MessageSquarePlusIcon,
++  RotateCwIcon,
++  SquareTerminalIcon,
++} from "lucide-react";
++import { type ReactNode, useEffect, useRef, useState } from "react";
++
++import { useOpenLink } from "../../browser/useOpenLink";
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import { observeResize } from "../../lib/observeResize";
++import type { TerminalContextSelection } from "../../lib/terminalContext";
++import { cn } from "../../lib/utils";
++import { useRightPanelStore } from "../../rightPanelStore";
++import { useEnvironmentScope } from "../../state/session";
++import { CiPanel } from "../ci/CiPanel";
++import { CiLevelIcon } from "../ci/CiRows";
++import { type CiLogStep, formatDurationCompact, isUnfinished } from "../ci/ciState";
++import { useCiProblemText } from "../ci/useCiProblemText";
++import { DockerPanel } from "../docker/DockerPanel";
++import { DockerFooter } from "../docker/DockerRows";
++import { KubernetesPanel } from "../kubernetes/KubernetesPanel";
++import { useOpenInTerminal } from "../kubernetes/useKubernetes";
++import { Button, InlineButton } from "../ui/button";
++import { MenuItem } from "../ui/menu";
++import { Spinner } from "../ui/spinner";
++import { stopComposeRun, useComposeRun } from "./composeRuns";
++import { LogBody, type LogGroup } from "./LogBody";
++import { DEFAULT_TAIL, logScript, TAILS, terminalCommand } from "./logCommands";
++import type { LogLine } from "./logLines";
++import { type LogTarget, logSurfaceId, logTitle } from "./logTarget";
++import { LogPicker, LogToolbar } from "./LogToolbar";
++import { LogSplitContext } from "./openLog";
++import { useCiLogJobs, useCiStepLogs } from "./useCiLog";
++import { CONNECTING } from "./logStream";
++import { useComposeUp } from "./useComposeUp";
++import { useLogStream } from "./useLogStream";
++import { type LogTools, useLogTools } from "./useLogTools";
++
++/** Wide enough for the list and a readable log next to each other. */
++const SPLIT_WIDTH = 860;
++const RECENT_LINES = 50;
++/** More than this in one message helps nobody. */
++const MAX_CHAT_CHARACTERS = 30_000;
++
++interface LogPanelProps {
++  readonly threadRef: ScopedThreadRef;
++  readonly target: LogTarget;
++  readonly workspaceRoot: string | undefined;
++  readonly visible: boolean;
++  readonly onAddToChat: (selection: TerminalContextSelection) => void;
++}
++
++interface ViewerProps<Target extends LogTarget = LogTarget> {
++  readonly threadRef: ScopedThreadRef;
++  readonly target: Target;
++  readonly active: boolean;
++  readonly onAddToChat: (selection: TerminalContextSelection) => void;
++}
++
++const NO_LINES: ReadonlyArray<LogLine> = [];
++
++function Notice(props: {
++  readonly title: string;
++  readonly detail?: string;
++  readonly children?: ReactNode;
++}) {
++  return (
++    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center font-sans">
++      <p className="text-sm font-medium">{props.title}</p>
++      {props.detail ? (
++        <p className="max-w-72 text-xs wrap-anywhere text-muted-foreground">{props.detail}</p>
++      ) : null}
++      {props.children}
++    </div>
++  );
++}
++
++function Loading({ label }: { readonly label: string }) {
++  return (
++    <div role="status" className="flex h-full items-center justify-center">
++      <Spinner size="sm" aria-label={label} />
++    </div>
++  );
++}
++
++const lineText = ({ at, text }: LogLine, times: boolean) => (times && at ? `${at} ${text}` : text);
++
++function useLogActions(
++  props: ViewerProps,
++  lines: ReadonlyArray<LogLine>,
++  tools: LogTools,
++  label: string,
++) {
++  const openInTerminal = useOpenInTerminal(props.threadRef);
++  const { copyToClipboard } = useCopyToClipboard();
++  const { times, errorsOnly } = tools.view;
++  const shown = errorsOnly ? lines.filter(({ level }) => level === "error") : lines;
++  const add = (from: number, to: number) => {
++    const first = shown.findIndex(({ n }) => n >= from);
++    const picked = shown.filter(({ n }) => n >= from && n <= to);
++    if (first < 0 || picked.length === 0) return;
++    const text = picked.map((line) => lineText(line, times)).join("\n");
++    props.onAddToChat({
++      terminalId: logSurfaceId(props.target),
++      terminalLabel: label,
++      lineStart: first + 1,
++      lineEnd: first + picked.length,
++      // The end of a log says what went wrong.
++      text: text.slice(-MAX_CHAT_CHARACTERS),
++    });
++  };
++  const command = terminalCommand(props.target);
++  const recent = shown.slice(-RECENT_LINES);
++  const menu = (
++    <>
++      <MenuItem disabled={recent.length === 0} onClick={() => add(recent[0]!.n, recent.at(-1)!.n)}>
++        <MessageSquarePlusIcon aria-hidden />
++        <T>Add last 50 lines to chat</T>
++      </MenuItem>
++      <MenuItem
++        disabled={shown.length === 0}
++        onClick={() =>
++          copyToClipboard(shown.map((line) => lineText(line, times)).join("\n"), undefined)
++        }
++      >
++        <CopyIcon aria-hidden />
++        <T>Copy lines</T>
++      </MenuItem>
++      {command ? (
++        <MenuItem onClick={() => openInTerminal(command)}>
++          <SquareTerminalIcon aria-hidden />
++          <T>Open in terminal</T>
++        </MenuItem>
++      ) : null}
++    </>
++  );
++  return { add, menu };
++}
++
++function LineCounts({ lines }: { readonly lines: ReadonlyArray<LogLine> }) {
++  const gt = useGT();
++  const errors = lines.filter(({ level }) => level === "error").length;
++  return (
++    <>
++      <span>
++        {gt`${plural({ count: lines.length }, { one: part`${{ count: lines.length }} line`, other: part`${{ count: lines.length }} lines` })}`}
++      </span>
++      {errors > 0 ? (
++        <span className="text-destructive">
++          {gt`${plural({ count: errors }, { one: part`${{ count: errors }} error`, other: part`${{ count: errors }} errors` })}`}
++        </span>
++      ) : null}
++    </>
++  );
++}
++
++function StreamLog(props: ViewerProps<Exclude<LogTarget, { source: "ci" }>>) {
++  const { target, threadRef } = props;
++  const gt = useGT();
++  const [tail, setTail] = useState<number>(DEFAULT_TAIL);
++  const compose = target.source === "docker-compose" ? target : null;
++  const composeUp = useComposeUp(threadRef);
++  const composeRun = useComposeRun(threadRef, compose);
++  const stream = useLogStream(threadRef, logScript(target, tail), tail, props.active);
++  const state = compose ? (composeRun ?? CONNECTING) : stream.state;
++  const restart = compose ? () => composeUp(compose.command) : stream.restart;
++  const { lines, status } = state;
++  const tools = useLogTools(lines);
++  const { add, menu } = useLogActions(props, lines, tools, logTitle(target));
++  const show = (next: LogTarget) => useRightPanelStore.getState().openLog(threadRef, next, null);
++  const follows =
++    target.source === "docker" || (target.source === "kubernetes" && !target.previous);
++  const restarted =
++    target.source === "kubernetes" &&
++    target.containers.some(({ name, restarted: again }) => name === target.container && again);
++
++  return (
++    <>
++      <LogToolbar
++        tools={tools}
++        menu={menu}
++        pickers={
++          <>
++            {target.source === "kubernetes" && target.containers.length > 1 ? (
++              <LogPicker
++                label={gt`Container`}
++                value={target.container}
++                items={target.containers.map(({ name }) => ({ value: name, title: name }))}
++                onPick={(container) => show({ ...target, container, previous: false })}
++              />
++            ) : null}
++            {target.source === "kubernetes" && (restarted || target.previous) ? (
++              <LogPicker
++                label={gt`Run`}
++                value={target.previous ? "previous" : "current"}
++                items={[
++                  { value: "current", title: gt`Current run` },
++                  { value: "previous", title: gt`Before last restart` },
++                ]}
++                onPick={(run) => show({ ...target, previous: run === "previous" })}
++              />
++            ) : null}
++            {target.source === "docker-build" || compose ? null : (
++              <LogPicker
++                label={gt`Lines to start with`}
++                value={String(tail)}
++                items={TAILS.map((count) => ({
++                  value: String(count),
++                  title: gt`Last ${{ count: count.toLocaleString() }} lines`,
++                }))}
++                onPick={(count) => setTail(Number(count))}
++              />
++            )}
++          </>
++        }
++      />
++      <LogBody
++        key={logScript(target, tail)}
++        groups={[{ key: "lines", lines }]}
++        view={tools.view}
++        follow
++        onAddToChat={add}
++        empty={
++          compose && composeRun === null ? (
++            <Notice
++              title={gt`This output is gone`}
++              detail={gt`It is kept only until T3 Code reloads. The Docker tab shows which containers are running.`}
++            >
++              <Button variant="outline" size="sm" onClick={restart}>
++                <T>Run again</T>
++              </Button>
++            </Notice>
++          ) : status === "connecting" ? (
++            <Loading label={gt`Opening log`} />
++          ) : status === "failed" ? (
++            <Notice
++              title={gt`Could not open the log`}
++              detail={state.reason ?? gt`The terminal did not answer.`}
++            >
++              <Button variant="outline" size="sm" onClick={restart}>
++                <T>Try again</T>
++              </Button>
++            </Notice>
++          ) : (
++            <Notice
++              title={lines.length > 0 ? gt`No errors in these lines` : gt`No log lines yet`}
++            />
++          )
++        }
++      />
++      <DockerFooter
++        action={
++          <span className="flex shrink-0 items-center gap-1.5">
++            {compose && status === "live" ? (
++              <>
++                <Spinner size="xs" aria-hidden />
++                <T>Running</T>
++                <InlineButton onClick={() => stopComposeRun(threadRef, compose)}>
++                  <T>Stop</T>
++                </InlineButton>
++              </>
++            ) : compose && status === "ended" ? (
++              <>
++                {state.exitCode === 0 ? (
++                  <T>Finished</T>
++                ) : state.exitCode === null ? (
++                  <T>Stopped</T>
++                ) : (
++                  <span className="text-destructive">
++                    <T>Failed</T>
++                  </span>
++                )}
++                <InlineButton onClick={restart}>
++                  <T>Run again</T>
++                </InlineButton>
++              </>
++            ) : status === "live" && follows ? (
++              <>
++                <span aria-hidden className="size-1.5 rounded-full bg-success" />
++                <T>Live</T>
++              </>
++            ) : status === "ended" && follows ? (
++              <>
++                <T>Ended</T>
++                <InlineButton onClick={restart}>
++                  <T>Reconnect</T>
++                </InlineButton>
++              </>
++            ) : null}
++          </span>
++        }
++      >
++        <LineCounts lines={lines} />
++        {state.gap ? <T>Some lines went by too fast to show</T> : null}
++      </DockerFooter>
++    </>
++  );
++}
++
++function StepHeader(props: {
++  readonly step: CiLogStep;
++  readonly open: boolean;
++  readonly note: ReactNode;
++  readonly onToggle: (() => void) | null;
++}) {
++  const { step, open, note, onToggle } = props;
++  return (
++    <div className="font-sans">
++      <button
++        type="button"
++        disabled={onToggle === null}
++        aria-expanded={onToggle ? open : undefined}
++        className="flex w-full cursor-pointer items-center gap-1.5 px-2 py-0.5 text-left text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset disabled:cursor-default disabled:hover:bg-transparent"
++        onClick={onToggle ?? undefined}
++      >
++        <ChevronRightIcon
++          aria-hidden
++          className={cn(
++            "size-3.5 shrink-0 text-muted-foreground",
++            open && "rotate-90",
++            onToggle === null && "invisible",
++          )}
++        />
++        <span className="flex size-3.5 shrink-0 items-center justify-center">
++          <CiLevelIcon level={step.level} />
++        </span>
++        <span
++          dir="auto"
++          className={cn(
++            "min-w-0 truncate",
++            step.level === "failed" && "font-medium",
++            step.level === "cancelled" && "text-muted-foreground",
++          )}
++        >
++          {step.name}
++        </span>
++        <span className="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
++          {formatDurationCompact(step.durationSeconds)}
++        </span>
++      </button>
++      {open && note ? <div className="px-8 pb-1 text-2xs text-muted-foreground">{note}</div> : null}
++    </div>
++  );
++}
++
++function CiLog(props: ViewerProps<Extract<LogTarget, { source: "ci" }>>) {
++  const { target, threadRef, active } = props;
++  const gt = useGT();
++  const problemText = useCiProblemText();
++  const openLink = useOpenLink(threadRef);
++  const { answer, retry } = useCiLogJobs(threadRef, target, active);
++  const [jobId, setJobId] = useState<string | null>(null);
++  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(() => new Map());
++  const jobs = answer !== null && "value" in answer ? answer.value : [];
++  const job =
++    jobs.find(({ id }) => id === jobId) ??
++    jobs.find(({ level }) => level === "failed") ??
++    jobs.find(isUnfinished) ??
++    jobs[0] ??
++    null;
++  const steps = job?.steps ?? [];
++  const isOpen = (step: CiLogStep) =>
++    toggled.get(`${job?.id}/${step.key}`) ?? step.level === "failed";
++  const stepLogs = useCiStepLogs(
++    threadRef,
++    target,
++    job,
++    steps.filter(isOpen).map(({ key }) => key),
++    active,
++  );
++  const loaded = steps.map((step) => {
++    const log = stepLogs.logOf(step.key);
++    return { step, log, lines: log && "lines" in log ? log.lines : NO_LINES };
++  });
++  const allLines = loaded.flatMap(({ lines }) => lines);
++  const tools = useLogTools(allLines);
++  const { add, menu } = useLogActions(
++    props,
++    allLines,
++    tools,
++    job ? `${logTitle(target)} ${job.name}` : logTitle(target),
++  );
++  const searching = tools.view.query !== "";
++  const failed = loaded.find(({ step, lines }) => step.level === "failed" && lines.length > 0);
++  const reveal = failed
++    ? (failed.lines.find(({ level }) => level === "error") ?? failed.lines.at(-1)!).n
++    : null;
++
++  const groups: ReadonlyArray<LogGroup> = loaded.map(({ step, log, lines }) => {
++    const finds =
++      searching && lines.some(({ text }) => text.toLowerCase().includes(tools.view.query));
++    const open = isOpen(step) || finds;
++    const pending = job !== null && isUnfinished(job);
++    const canOpen = step.level !== "queued" && step.level !== "cancelled";
++    const note =
++      log === undefined ? (
++        step.level === "running" || (pending && target.scope.provider === "github") ? (
++          <T>The log shows up when this is finished.</T>
++        ) : target.scope.provider === "azure" && step.logId === null ? (
++          <T>This step has no log.</T>
++        ) : (
++          <Spinner size="xs" aria-label={gt`Loading log`} />
++        )
++      ) : "problem" in log ? (
++        [problemText(log.problem).title, problemText(log.problem).raw].filter(Boolean).join(" · ")
++      ) : lines.length === 0 ? (
++        <T>This step has no log.</T>
++      ) : null;
++    return {
++      key: step.key,
++      header: (
++        <StepHeader
++          step={step}
++          open={canOpen && open}
++          note={note}
++          onToggle={
++            canOpen
++              ? () => setToggled((map) => new Map(map).set(`${job?.id}/${step.key}`, !open))
++              : null
++          }
++        />
++      ),
++      lines: open ? lines : NO_LINES,
++    };
++  });
++  const failedSteps = steps.filter(({ level }) => level === "failed").length;
++  const problem = answer !== null && "problem" in answer ? problemText(answer.problem) : null;
++
++  return (
++    <>
++      <LogToolbar
++        tools={tools}
++        menu={
++          <>
++            {menu}
++            {target.run.url ? (
++              <MenuItem onClick={() => void openLink(target.run.url!)}>
++                <ExternalLinkIcon aria-hidden />
++                <T>Open in browser</T>
++              </MenuItem>
++            ) : null}
++            <MenuItem
++              onClick={() => {
++                stepLogs.clear();
++                retry();
++              }}
++            >
++              <RotateCwIcon aria-hidden />
++              <T>Read again</T>
++            </MenuItem>
++          </>
++        }
++        pickers={
++          job ? (
++            <LogPicker
++              label={gt`Job`}
++              value={job.id}
++              items={jobs.map(({ id, name, level, durationSeconds }) => ({
++                value: id,
++                title: name,
++                detail: [
++                  level === "failed"
++                    ? gt`Failed`
++                    : level === "running"
++                      ? gt`Running`
++                      : level === "queued"
++                        ? gt`Queued`
++                        : "",
++                  formatDurationCompact(durationSeconds),
++                ]
++                  .filter(Boolean)
++                  .join(" · "),
++              }))}
++              onPick={setJobId}
++            />
++          ) : null
++        }
++      />
++      <LogBody
++        key={job?.id ?? "none"}
++        groups={groups}
++        view={tools.view}
++        follow={false}
++        reveal={reveal}
++        onAddToChat={add}
++        empty={
++          answer === null ? (
++            <Loading label={gt`Loading jobs`} />
++          ) : problem ? (
++            <Notice title={problem.title} detail={problem.raw || problem.detail}>
++              <Button variant="outline" size="sm" onClick={retry}>
++                <T>Try again</T>
++              </Button>
++            </Notice>
++          ) : (
++            <Notice title={gt`No steps reported yet`} />
++          )
++        }
++      />
++      <DockerFooter
++        action={
++          job ? (
++            <span className="shrink-0">
++              {isUnfinished(job) ? <T>In progress</T> : <T>Finished</T>}
++            </span>
++          ) : null
++        }
++      >
++        <span>
++          {gt`${plural({ count: steps.length }, { one: part`${{ count: steps.length }} step`, other: part`${{ count: steps.length }} steps` })}`}
++        </span>
++        {failedSteps > 0 ? (
++          <span className="text-destructive">{gt`${{ count: failedSteps }} failed`}</span>
++        ) : null}
++      </DockerFooter>
++    </>
++  );
++}
++
++/** The list the log was opened from, for when there is room for both. */
++function SourceList(props: LogPanelProps) {
++  const { threadRef, target, workspaceRoot, visible, onAddToChat } = props;
++  const shared = { key: scopedThreadKey(threadRef), threadRef, workspaceRoot, visible };
++  const { key, ...panel } = shared;
++  if (target.source === "kubernetes") return <KubernetesPanel key={key} {...panel} />;
++  if (target.source === "ci") return <CiPanel key={key} {...panel} onAddToChat={onAddToChat} />;
++  return <DockerPanel key={key} {...panel} onAddToChat={onAddToChat} />;
++}
++
++export function LogPanel(props: LogPanelProps) {
++  const { threadRef, target } = props;
++  const gt = useGT();
++  const canRead = useEnvironmentScope(threadRef.environmentId, AuthTerminalReadScope);
++  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
++  const allowed = canRead && canOperate;
++  const frame = useRef<HTMLDivElement>(null);
++  const [split, setSplit] = useState(false);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mounting the list depends on the panel's measured width.
++  useEffect(() => {
++    const element = frame.current;
++    if (!element) return;
++    return observeResize(element, ([entry]) => {
++      if (entry) setSplit(entry.contentRect.width >= SPLIT_WIDTH);
++    });
++  }, []);
++
++  const viewer = { threadRef, active: props.visible && allowed, onAddToChat: props.onAddToChat };
++  const id = logSurfaceId(target);
++  return (
++    <div ref={frame} className="flex h-full min-h-0">
++      {allowed ? (
++        <>
++          {split ? (
++            <div className="w-80 shrink-0 border-r border-border/60">
++              <LogSplitContext value={id}>
++                <SourceList {...props} />
++              </LogSplitContext>
++            </div>
++          ) : null}
++          <section aria-label={logTitle(target)} className="flex min-w-0 flex-1 flex-col">
++            {target.source === "ci" ? (
++              <CiLog key={id} {...viewer} target={target} />
++            ) : (
++              <StreamLog key={id} {...viewer} target={target} />
++            )}
++          </section>
++        </>
++      ) : (
++        <Notice
++          title={gt`No access to logs`}
++          detail={gt`This needs permission to use terminals on this machine.`}
++        />
++      )}
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/logs/LogSelectionToolbar.tsx b/apps/web/src/components/logs/LogSelectionToolbar.tsx
+new file mode 100644
+index 00000000..dcf0bea7
+--- /dev/null
++++ b/apps/web/src/components/logs/LogSelectionToolbar.tsx
+@@ -0,0 +1,137 @@
++import { T, useGT } from "gt-react";
++import { MessageSquarePlusIcon } from "lucide-react";
++import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
++import { createPortal } from "react-dom";
++
++import { useOwnerWindow } from "../../lib/ownerWindow";
++import {
++  isSelectionRectVisible,
++  observeSelectionActions,
++  resolveSelectionToolbarMaxWidth,
++  resolveSelectionToolbarPosition,
++} from "../../lib/selectionActions";
++import { Button } from "../ui/button";
++import { usePortalContainer } from "../ui/portal-container";
++
++const lineOf = (node: Node): number | null => {
++  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
++  const value = element?.closest<HTMLElement>("[data-log-line]")?.dataset.logLine;
++  return value === undefined ? null : Number(value);
++};
++
++/** The selection's range when all of it is in `scroller`. */
++export function selectionIn(scroller: HTMLElement): Range | null {
++  const selection = scroller.ownerDocument.getSelection();
++  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
++  const range = selection.getRangeAt(0);
++  return scroller.contains(range.startContainer) && scroller.contains(range.endContainer)
++    ? range
++    : null;
++}
++
++interface Selected {
++  readonly from: number;
++  readonly to: number;
++  readonly placement: Pick<
++    Parameters<typeof resolveSelectionToolbarPosition>[0],
++    "bounds" | "selection" | "anchorLeft" | "release"
++  >;
++}
++
++/** T3 Code's toolbar for selected reply text, for the lines of a log. */
++export function LogSelectionToolbar(props: {
++  readonly scroller: RefObject<HTMLElement | null>;
++  /** Gets the whole lines the selection touches. */
++  readonly onAddToChat: (from: number, to: number) => void;
++}) {
++  const { scroller } = props;
++  const gt = useGT();
++  const view = useOwnerWindow();
++  const portalContainer = usePortalContainer();
++  const toolbar = useRef<HTMLDivElement>(null);
++  const [selected, setSelected] = useState<Selected | null>(null);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measures the toolbar and places it beside the selection before paint.
++  useLayoutEffect(() => {
++    const element = toolbar.current;
++    if (!element || !selected) return;
++    const viewport = { width: view.innerWidth, height: view.innerHeight };
++    element.style.left = "0px";
++    element.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selected.placement.bounds, viewport })}px`;
++    const position = resolveSelectionToolbarPosition({
++      ...selected.placement,
++      size: { width: element.offsetWidth, height: element.offsetHeight },
++      viewport,
++    });
++    element.style.left = `${position.x}px`;
++    element.style.top = `${position.y}px`;
++  }, [selected, view]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The browser's text selection is only readable from the DOM.
++  useEffect(() => {
++    const element = scroller.current;
++    if (!element) return;
++    const clear = () => setSelected(null);
++    const actions = observeSelectionActions({
++      element,
++      getActionElement: () => toolbar.current,
++      restoreAfterScroll: true,
++      immediateMultiClick: true,
++      onDismiss: clear,
++      onSelection: (release) => {
++        const range = selectionIn(element);
++        const from = range && lineOf(range.startContainer);
++        const end = range && lineOf(range.endContainer);
++        if (from === null || end === null) return clear();
++        const selection = range!.getBoundingClientRect();
++        const bounds = element.getBoundingClientRect();
++        if (!isSelectionRectVisible(selection, [bounds])) return clear();
++        setSelected({
++          from,
++          // Selecting a line by clicking three times ends at the start of the one below it.
++          to: range!.endOffset === 0 && end > from ? end - 1 : end,
++          placement: { bounds, selection, anchorLeft: bounds.left, release },
++        });
++      },
++    });
++    view.document.addEventListener("selectionchange", actions.selectionChanged);
++    return () => {
++      view.document.removeEventListener("selectionchange", actions.selectionChanged);
++      actions.dispose();
++    };
++  }, [scroller, view]);
++
++  if (!selected) return null;
++  return createPortal(
++    <div
++      ref={toolbar}
++      role="toolbar"
++      tabIndex={-1}
++      aria-label={gt`Selection actions`}
++      className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
++      // Pressing it must not clear the selection first.
++      onPointerDown={(event) => event.preventDefault()}
++      onKeyDown={(event) => {
++        event.stopPropagation();
++        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
++          event.preventDefault();
++          setSelected(null);
++        }
++      }}
++    >
++      <Button
++        size="sm"
++        variant="ghost"
++        onClick={() => {
++          props.onAddToChat(selected.from, selected.to);
++          view.getSelection()?.removeAllRanges();
++          setSelected(null);
++        }}
++      >
++        <MessageSquarePlusIcon aria-hidden />
++        <T>Add to chat</T>
++      </Button>
++    </div>,
++    portalContainer ?? view.document.body,
++  );
++}
+diff --git a/apps/web/src/components/logs/LogToolbar.tsx b/apps/web/src/components/logs/LogToolbar.tsx
+new file mode 100644
+index 00000000..62839c9a
+--- /dev/null
++++ b/apps/web/src/components/logs/LogToolbar.tsx
+@@ -0,0 +1,208 @@
++import { useGT } from "gt-react";
++import {
++  ChevronDownIcon,
++  ChevronsUpDownIcon,
++  ChevronUpIcon,
++  CircleAlertIcon,
++  ClockIcon,
++  MoreHorizontalIcon,
++  SearchIcon,
++  TextWrapIcon,
++} from "lucide-react";
++import type { ReactNode } from "react";
++
++import { cn } from "../../lib/utils";
++import { Button } from "../ui/button";
++import {
++  Combobox,
++  ComboboxItem,
++  ComboboxList,
++  ComboboxPopup,
++  ComboboxTrigger,
++} from "../ui/combobox";
++import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
++import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { Toggle } from "../ui/toggle";
++import type { LogTools } from "./useLogTools";
++
++export function LogPicker(props: {
++  readonly label: string;
++  readonly value: string;
++  readonly items: ReadonlyArray<{
++    readonly value: string;
++    readonly title: string;
++    readonly detail?: string;
++  }>;
++  readonly onPick: (value: string) => void;
++}) {
++  const items = new Map(props.items.map((item) => [item.value, item]));
++  const shown = items.get(props.value)?.title ?? props.value;
++  return (
++    <Combobox
++      items={[...items.keys()]}
++      itemToStringLabel={(value: string) => items.get(value)?.title ?? value}
++      value={props.value}
++      onValueChange={(value) => {
++        if (value !== null) props.onPick(value);
++      }}
++      // There is no search box here, and the default filter matches the label first selected.
++      filter={null}
++    >
++      <span className="flex min-w-0 shrink">
++        <ComboboxTrigger
++          aria-label={`${props.label}: ${shown}`}
++          render={<Button variant="ghost" size="xs" className="max-w-full min-w-0" />}
++        >
++          <span dir="auto" className="min-w-0 truncate">
++            {shown}
++          </span>
++          <ChevronsUpDownIcon aria-hidden />
++        </ComboboxTrigger>
++      </span>
++      <ComboboxPopup className="w-64">
++        <ComboboxList>
++          {(value: string) => (
++            <ComboboxItem key={value} value={value}>
++              <span className="flex min-w-0 flex-col">
++                <span dir="auto" className="truncate">
++                  {items.get(value)?.title}
++                </span>
++                {items.get(value)?.detail ? (
++                  <span className="truncate text-xs text-muted-foreground">
++                    {items.get(value)?.detail}
++                  </span>
++                ) : null}
++              </span>
++            </ComboboxItem>
++          )}
++        </ComboboxList>
++      </ComboboxPopup>
++    </Combobox>
++  );
++}
++
++function ViewToggle(props: {
++  readonly label: string;
++  readonly on: boolean;
++  readonly onChange: (on: boolean) => void;
++  readonly children: ReactNode;
++}) {
++  return (
++    <SharedTooltipTrigger
++      render={
++        <Toggle
++          variant="ghost"
++          size="xs"
++          aria-label={props.label}
++          pressed={props.on}
++          onPressedChange={props.onChange}
++        />
++      }
++      label={props.label}
++    >
++      {props.children}
++    </SharedTooltipTrigger>
++  );
++}
++
++export function LogToolbar(props: {
++  readonly tools: LogTools;
++  readonly pickers?: ReactNode;
++  readonly menu: ReactNode;
++}) {
++  const { tools } = props;
++  const gt = useGT();
++  const { found, view } = tools;
++  return (
++    <header className="flex flex-wrap items-center gap-1 border-b border-border/60 px-1.5 py-1">
++      {props.pickers}
++      <InputGroup className="min-w-40 flex-1 **:[input]:h-7 sm:**:[input]:h-6">
++        <InputGroupAddon>
++          <SearchIcon aria-hidden />
++        </InputGroupAddon>
++        <InputGroupInput
++          type="text"
++          role="searchbox"
++          dir="auto"
++          size="sm"
++          aria-label={gt`Find in log`}
++          placeholder={gt`Find in log`}
++          spellCheck={false}
++          autoComplete="off"
++          value={tools.query}
++          onChange={(event) => tools.setQuery(event.target.value)}
++          onKeyDown={(event) => {
++            if (event.nativeEvent.isComposing) return;
++            if (event.key === "Enter") {
++              event.preventDefault();
++              tools.step(event.shiftKey ? -1 : 1);
++            }
++            if (event.key === "Escape" && tools.query !== "") {
++              event.stopPropagation();
++              tools.setQuery("");
++            }
++          }}
++        />
++        {view.query ? (
++          <InputGroupAddon align="inline-end" inset="pill">
++            <span
++              role="status"
++              className={cn(
++                "text-xs tabular-nums",
++                found.count === 0 ? "text-destructive" : "text-muted-foreground",
++              )}
++            >
++              {found.count === 0 ? "0/0" : `${found.index + 1}/${found.count}`}
++            </span>
++            <Button
++              size="icon-xs"
++              variant="ghost"
++              aria-label={gt`Previous match`}
++              disabled={found.count === 0}
++              onClick={() => tools.step(-1)}
++            >
++              <ChevronUpIcon />
++            </Button>
++            <Button
++              size="icon-xs"
++              variant="ghost"
++              aria-label={gt`Next match`}
++              disabled={found.count === 0}
++              onClick={() => tools.step(1)}
++            >
++              <ChevronDownIcon />
++            </Button>
++          </InputGroupAddon>
++        ) : null}
++      </InputGroup>
++      <ViewToggle label={gt`Errors only`} on={view.errorsOnly} onChange={tools.setErrorsOnly}>
++        <CircleAlertIcon className="size-3.5" />
++      </ViewToggle>
++      <ViewToggle
++        label={gt`Show times`}
++        on={view.times}
++        onChange={(times) => tools.setView({ times })}
++      >
++        <ClockIcon className="size-3.5" />
++      </ViewToggle>
++      <ViewToggle
++        label={gt`Wrap lines`}
++        on={view.wrap}
++        onChange={(wrap) => tools.setView({ wrap })}
++      >
++        <TextWrapIcon className="size-3.5" />
++      </ViewToggle>
++      <Menu>
++        <MenuTrigger
++          render={<Button variant="ghost-muted" size="icon-xs" aria-label={gt`More log actions`} />}
++        >
++          <MoreHorizontalIcon aria-hidden />
++        </MenuTrigger>
++        <MenuPopup align="end" side="bottom">
++          {props.menu}
++        </MenuPopup>
++      </Menu>
++    </header>
++  );
++}
+diff --git a/apps/web/src/components/logs/composeRuns.test.ts b/apps/web/src/components/logs/composeRuns.test.ts
+new file mode 100644
+index 00000000..3f20d82a
+--- /dev/null
++++ b/apps/web/src/components/logs/composeRuns.test.ts
+@@ -0,0 +1,85 @@
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { expect, it, vi } from "vite-plus/test";
++
++import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
++import { composeScript, type ComposeTarget, startComposeRun, stopComposeRun } from "./composeRuns";
++import { logSurfaceId } from "./logTarget";
++
++function setup(name: string) {
++  const threadRef = { environmentId: EnvironmentId.make("e"), threadId: ThreadId.make(name) };
++  const target: ComposeTarget = {
++    source: "docker-compose",
++    command: "docker compose up -d",
++    title: "Compose up",
++  };
++  let shown = "facelift-docker>";
++  let listener: (text: string, ended: boolean, endOffset: number) => void = () => {};
++  const terminal = {
++    open: vi.fn(async () => null),
++    write: vi.fn(async () => true),
++    close: vi.fn(),
++    watch: (_id: string, next: typeof listener) => {
++      listener = next;
++      next(shown, false, shown.length);
++      return () => {};
++    },
++  };
++  const onFailed = vi.fn();
++  const panels = useRightPanelStore.getState();
++  panels.open(threadRef, "docker");
++  panels.openTerminal(threadRef, "other");
++  const start = () => startComposeRun({ threadRef, target, terminal, onFailed });
++  start();
++  return {
++    threadRef,
++    target,
++    terminal,
++    onFailed,
++    start,
++    tab: logSurfaceId(target),
++    panel: () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
++    end: async (code: number) => {
++      await vi.waitFor(() => expect(terminal.write).toHaveBeenCalled());
++      shown += `\r\nFLB#\r\nout\r\n\r\nFLE#${code}#\r\n`;
++      listener(shown, false, shown.length);
++    },
++  };
++}
++
++it("closes its tab and goes back to Docker when it worked", async () => {
++  const run = setup("worked");
++  expect(run.panel().activeSurfaceId).toBe(run.tab);
++  await run.end(0);
++  expect(run.panel().activeSurfaceId).toBe("docker");
++  expect(run.panel().surfaces.map(({ id }) => id)).toEqual(["docker", "terminal:other"]);
++  expect(run.onFailed).not.toHaveBeenCalled();
++});
++
++it("keeps its tab when it failed, and says so only when the tab isn't in front", async () => {
++  const seen = setup("failed");
++  await seen.end(1);
++  expect(seen.panel().activeSurfaceId).toBe(seen.tab);
++  expect(seen.onFailed).not.toHaveBeenCalled();
++
++  const unseen = setup("failed-behind");
++  useRightPanelStore.getState().activateSurface(unseen.threadRef, "docker");
++  await unseen.end(1);
++  expect(unseen.panel().activeSurfaceId).toBe("docker");
++  expect(unseen.onFailed).toHaveBeenCalledOnce();
++});
++
++it("runs once at a time, and again after it was stopped", () => {
++  const run = setup("once");
++  run.start();
++  expect(run.terminal.open).toHaveBeenCalledOnce();
++  stopComposeRun(run.threadRef, run.target);
++  expect(run.terminal.close).toHaveBeenCalled();
++  run.start();
++  expect(run.terminal.open).toHaveBeenCalledTimes(2);
++});
++
++it("runs the command in the user's own shell", () => {
++  const script = composeScript("docker compose -f 'my app.yaml' up -d");
++  expect(script).toContain('"${SHELL:-/bin/sh}" -lic ');
++  expect(script).toContain("COMPOSE_ANSI=never");
++});
+diff --git a/apps/web/src/components/logs/composeRuns.ts b/apps/web/src/components/logs/composeRuns.ts
+new file mode 100644
+index 00000000..9b9905e1
+--- /dev/null
++++ b/apps/web/src/components/logs/composeRuns.ts
+@@ -0,0 +1,89 @@
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { create } from "zustand";
++
++import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
++import { shellQuote } from "../ci/ciCommands";
++import { DOCKER_PATH } from "../docker/dockerContainers";
++import type { DockerShellTerminal } from "../docker/dockerShell";
++import { CONNECTING, type LogStreamState, openLogStream } from "./logStream";
++import { logSurfaceId, type LogTarget } from "./logTarget";
++
++export type ComposeTarget = Extract<LogTarget, { source: "docker-compose" }>;
++
++const MAX_LINES = 5_000;
++
++interface ComposeRun {
++  readonly state: LogStreamState;
++  readonly stop: () => void;
++}
++
++/** Kept outside the tab, so a run goes on, once, while other tabs are in front. */
++const useComposeRuns = create<Record<string, ComposeRun>>()(() => ({}));
++
++const runKey = (threadRef: ScopedThreadRef, target: ComposeTarget) =>
++  `${scopedThreadKey(threadRef)}:${target.command}`;
++
++/** Null when this window hasn't run it, such as after a reload. */
++export const useComposeRun = (
++  threadRef: ScopedThreadRef,
++  target: ComposeTarget | null,
++): LogStreamState | null =>
++  useComposeRuns((runs) =>
++    target === null ? null : (runs[runKey(threadRef, target)]?.state ?? null),
++  );
++
++const isRunning = (run: ComposeRun | undefined) =>
++  run !== undefined && (run.state.status === "connecting" || run.state.status === "live");
++
++/**
++ * Compose files can use variables from the user's own shell, so that shell runs the command. What
++ * its startup files print is dropped, and only 42 says that the command itself ran and worked.
++ */
++export const composeScript = (command: string) => `stty -echo 2>/dev/null
++${DOCKER_PATH}
++export PATH COMPOSE_ANSI=never COMPOSE_PROGRESS=plain BUILDKIT_PROGRESS=plain
++"\${SHELL:-/bin/sh}" -lic ${shellQuote(`${command} </dev/null >/dev/tty 2>&1 && exit 42`)} </dev/null >/dev/null 2>&1
++[ $? -eq 42 ]`;
++
++/**
++ * Runs Compose in a hidden terminal and shows its output in a log tab. The tab closes when it
++ * worked; when it didn't, `onFailed` is called if the tab isn't in front.
++ */
++export function startComposeRun(input: {
++  readonly threadRef: ScopedThreadRef;
++  readonly target: ComposeTarget;
++  readonly terminal: DockerShellTerminal;
++  readonly onFailed: (state: LogStreamState) => void;
++}): void {
++  const { threadRef, target, terminal } = input;
++  const key = runKey(threadRef, target);
++  const surfaceId = logSurfaceId(target);
++  useRightPanelStore.getState().openLog(threadRef, target, null);
++  if (isRunning(useComposeRuns.getState()[key])) return;
++
++  const settle = (state: LogStreamState) => {
++    const panels = useRightPanelStore.getState();
++    const { isOpen, activeSurfaceId } = selectThreadRightPanelState(panels.byThreadKey, threadRef);
++    const inFront = isOpen && activeSurfaceId === surfaceId;
++    if (state.exitCode !== 0) {
++      if (!inFront) input.onFailed(state);
++      return;
++    }
++    panels.closeSurface(threadRef, surfaceId);
++    if (inFront) panels.revealSurface(threadRef, "docker");
++  };
++  const stop = openLogStream(terminal, composeScript(target.command), MAX_LINES, (state) => {
++    useComposeRuns.setState({ [key]: { state, stop } });
++    if (state.status === "ended" || state.status === "failed") settle(state);
++  });
++  useComposeRuns.setState({ [key]: { state: CONNECTING, stop } });
++}
++
++export function stopComposeRun(threadRef: ScopedThreadRef, target: ComposeTarget): void {
++  const key = runKey(threadRef, target);
++  const run = useComposeRuns.getState()[key];
++  if (!run || !isRunning(run)) return;
++  run.stop();
++  useComposeRuns.setState({ [key]: { ...run, state: { ...run.state, status: "ended" } } });
++}
+diff --git a/apps/web/src/components/logs/logCommands.ts b/apps/web/src/components/logs/logCommands.ts
+new file mode 100644
+index 00000000..7f2f3a5a
+--- /dev/null
++++ b/apps/web/src/components/logs/logCommands.ts
+@@ -0,0 +1,58 @@
++import { terminalLogsCommand } from "../ci/ciCommands";
++import {
++  CONTAINER_NAME,
++  DOCKER_PATH,
++  logsCommand as dockerLogsCommand,
++} from "../docker/dockerContainers";
++import { buildLogsCommand } from "../docker/dockerResources";
++import {
++  KUBECTL_PATH,
++  logsCommand as kubernetesLogsCommand,
++} from "../kubernetes/kubernetesCommands";
++import { followScript } from "./logStream";
++import type { LogTarget } from "./logTarget";
++
++export const TAILS = [200, 1_000, 5_000] as const;
++export const DEFAULT_TAIL = 1_000;
++
++/** What a hidden terminal runs to show the log. Null for a name no command would take, and for what isn't read this way. */
++export function logScript(target: LogTarget, tail: number): string | null {
++  switch (target.source) {
++    case "docker":
++      return CONTAINER_NAME.test(target.container)
++        ? followScript(
++            DOCKER_PATH,
++            `docker logs --timestamps --follow --tail ${tail} ${target.container}`,
++          )
++        : null;
++    case "docker-build": {
++      const command = buildLogsCommand(target.build);
++      return command && `${DOCKER_PATH}\n${command}`;
++    }
++    case "kubernetes": {
++      const command = kubernetesLogsCommand({ ...target, tail, timestamps: true });
++      if (command === null) return null;
++      return target.previous ? `${KUBECTL_PATH}\n${command}` : followScript(KUBECTL_PATH, command);
++    }
++    // Looking at a log must never start containers again; `composeRuns` runs these.
++    case "docker-compose":
++    case "ci":
++      return null;
++  }
++}
++
++/** The same log as a command for a terminal the user keeps. */
++export function terminalCommand(target: LogTarget): string | null {
++  switch (target.source) {
++    case "docker":
++      return dockerLogsCommand(target.container);
++    case "docker-build":
++      return buildLogsCommand(target.build);
++    case "docker-compose":
++      return target.command;
++    case "kubernetes":
++      return kubernetesLogsCommand(target);
++    case "ci":
++      return terminalLogsCommand({ scope: target.scope, runId: target.run.id, mode: "logs" });
++  }
++}
+diff --git a/apps/web/src/components/logs/logLines.test.ts b/apps/web/src/components/logs/logLines.test.ts
+new file mode 100644
+index 00000000..5b39bdb0
+--- /dev/null
++++ b/apps/web/src/components/logs/logLines.test.ts
+@@ -0,0 +1,104 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { LogAssembler, logLevel, readLine, readLines, splitBySteps } from "./logLines";
++
++describe("logLevel", () => {
++  it.each([
++    ["2 ERROR [main] boom", "error"],
++    ["[ERROR] boom", "error"],
++    ["Error: updating App Service: 409 Conflict", "error"],
++    ["error[E0308]: mismatched types", "error"],
++    ["java.lang.OutOfMemoryError: Java heap space", "error"],
++    ["##[error]Script failed with exit code: 1", "error"],
++    ['{"level":"error","msg":"x"}', "error"],
++    ["level=warn msg=slow", "warning"],
++    ["npm WARN deprecated", "warning"],
++    ['{"level":"info","msg":"error: none"}', null],
++    ["0 errors, 0 warnings", null],
++    ["GET /errors 200", null],
++    ["listening on :8080", null],
++  ])("%s", (text, level) => {
++    expect(logLevel(text, null)).toBe(level);
++  });
++
++  it("keeps a stack trace with the error above it", () => {
++    expect(logLevel("\tat Importer.load(Importer.java:88)", "error")).toBe("error");
++    expect(logLevel("\tat Importer.load(Importer.java:88)", null)).toBeNull();
++  });
++});
++
++it("reads the time, drops colors, and keeps the last state of a rewritten line", () => {
++  expect(readLine("2026-12-25T15:01:46.761Z \u001b[31mFATAL\u001b[0m boom\r", 4, null)).toEqual({
++    n: 4,
++    at: "2026-12-25T15:01:46.761Z",
++    text: "FATAL boom",
++    level: "error",
++  });
++  expect(readLine("10%\r50%\r100%\r", 0, null).text).toBe("100%");
++  expect(readLines("##[group]Run x\r\n##[endgroup]\r\n##[warning]old\r\n", 10)).toMatchObject([
++    { n: 10, text: "Run x" },
++    { n: 11, text: "old", level: "warning" },
++  ]);
++});
++
++it("has no lines for a step that printed nothing", () => {
++  expect(readLines("", 0)).toEqual([]);
++});
++
++describe("LogAssembler", () => {
++  const assembler = (max = 100) => new LogAssembler("FLB#", /^FLE#(\d+)#/, max);
++  const texts = (log: LogAssembler) => log.lines.map(({ text }) => text);
++
++  it("adds only finished lines, and stops at the end marker", () => {
++    const log = assembler();
++    const typed = "facelift-docker> printf FLB '#'\r\n";
++    expect(log.feed(typed, typed.length)).toBe(false);
++    const shown = (rest: string) => {
++      const text = `${typed}\r\nFLB#\r\n${rest}`;
++      return log.feed(text, text.length);
++    };
++    shown("one\r\ntw");
++    expect(texts(log)).toEqual(["one"]);
++    shown("one\r\ntwo\r\n\r\nFLE#3#\r\n");
++    expect(texts(log)).toEqual(["one", "two"]);
++    expect(log.exitCode).toBe(3);
++  });
++
++  it("goes on after the terminal dropped old text, and says when lines are missing", () => {
++    const log = assembler();
++    log.feed("FLB#\na\nb\n", 9);
++    // "a" is gone, "c" is new.
++    log.feed("b\nc\n", 11);
++    expect(texts(log)).toEqual(["a", "b", "c"]);
++    expect(log.gap).toBe(false);
++    log.feed("rtial\nz\n", 40);
++    expect(texts(log)).toEqual(["a", "b", "c", "z"]);
++    expect(log.gap).toBe(true);
++    expect(log.lines.map(({ n }) => n)).toEqual([0, 1, 2, 3]);
++  });
++
++  it("drops the oldest lines past the limit without renumbering", () => {
++    const log = assembler(10);
++    const text = `FLB#\n${Array.from({ length: 600 }, (_, i) => `l${i}`).join("\n")}\n`;
++    log.feed(text, text.length);
++    expect(log.lines).toHaveLength(10);
++    expect(log.lines[0]).toMatchObject({ n: 590, text: "l590" });
++  });
++});
++
++it("splits a GitHub job's log by step times and the lines that open a step", () => {
++  const line = (time: string, text: string) =>
++    `Job\tUNKNOWN STEP\t2026-12-25T15:01:${time}Z ${text}`;
++  const at = (second: number) => ({ startedAt: `2026-12-25T15:01:${second}Z` });
++  const logs = splitBySteps(
++    [
++      line("46.1", "Runner version"),
++      line("47.1", "Complete job name"),
++      line("47.6", "##[group]Run actions/checkout@v4"),
++      line("48.2", "still checkout"),
++      line("50.4", "slow step without a marker"),
++    ].join("\r\n"),
++    [at(46), at(47), { startedAt: null }, at(49)],
++  );
++  expect(logs.map((log) => log.split("\n").filter(Boolean).length)).toEqual([2, 2, 0, 1]);
++});
+diff --git a/apps/web/src/components/logs/logLines.ts b/apps/web/src/components/logs/logLines.ts
+new file mode 100644
+index 00000000..c1fe1cfa
+--- /dev/null
++++ b/apps/web/src/components/logs/logLines.ts
+@@ -0,0 +1,172 @@
++import { stripAnsi } from "../ci/ciState";
++
++export type LogLevel = "error" | "warning" | null;
++
++export interface LogLine {
++  /** Never reused within a log, so a line keeps it when older ones are dropped. */
++  readonly n: number;
++  /** ISO time the line was written, when its source says. */
++  readonly at: string | null;
++  readonly text: string;
++  readonly level: LogLevel;
++}
++
++const STAMP = /^\uFEFF?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))(?: |$)/;
++// A structured log says its level; the rest of the line may only mention an error.
++const LEVEL_FIELD = /\b(?:level|severity|lvl)["']?\s*[:=]\s*["']?([a-z]+)/i;
++const ERROR =
++  /^##\[error\]|(?:^|[\s[(|<])(?:ERROR|FATAL|CRITICAL|PANIC|SEVERE|ERR)(?=$|[\s\])|>:])|\b(?:error|fatal|panic)(?:\[[^\]]*\])?:|^(?:[\w$]+\.)*[\w$]*(?:Exception|Error)\b/;
++const WARNING = /^##\[warning\]|(?:^|[\s[(|<])(?:WARN|WARNING)(?=$|[\s\])|>:])|\bwarning:/i;
++const STACK_LINE = /^\s+at\s|^\s*Caused by: |^\s+\.\.\. \d+ more/;
++
++export function logLevel(text: string, before: LogLevel): LogLevel {
++  if (before === "error" && STACK_LINE.test(text)) return "error";
++  const field = LEVEL_FIELD.exec(text)?.[1]?.toLowerCase();
++  if (field) {
++    if (/^(?:error|err|fatal|critical|panic|severe)$/.test(field)) return "error";
++    if (/^warn(?:ing)?$/.test(field)) return "warning";
++    if (/^(?:info|debug|trace|notice)$/.test(field)) return null;
++  }
++  return ERROR.test(text) ? "error" : WARNING.test(text) ? "warning" : null;
++}
++
++/** Without colors, and with only the last state of a line that a progress bar kept rewriting. */
++function plain(raw: string): string {
++  const text = stripAnsi(raw).replace(/\r+$/, "");
++  return text.slice(text.lastIndexOf("\r") + 1).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
++}
++
++export function readLine(raw: string, n: number, before: LogLevel): LogLine {
++  const text = plain(raw);
++  const stamp = STAMP.exec(text);
++  const rest = stamp ? text.slice(stamp[0].length) : text;
++  return { n, at: stamp?.[1] ?? null, text: rest, level: logLevel(rest, before) };
++}
++
++/** Lines of a log that was read in one go, such as a CI step. */
++export function readLines(output: string, firstN: number): ReadonlyArray<LogLine> {
++  if (output.trim() === "") return [];
++  const lines: LogLine[] = [];
++  for (const raw of output.trimEnd().split("\n")) {
++    const line = readLine(raw, firstN + lines.length, lines.at(-1)?.level ?? null);
++    if (line.text.startsWith("##[endgroup]")) continue;
++    lines.push({ ...line, text: line.text.replace(/^##\[[a-z]+\]/, "") });
++  }
++  return lines;
++}
++
++const TRIM_LINES = 500;
++
++/** Collects the lines a command prints from what its terminal shows so far. */
++export class LogAssembler {
++  lines: ReadonlyArray<LogLine> = [];
++  /** Some output went by faster than the terminal keeps it. */
++  gap = false;
++  exitCode: number | null = null;
++  private cursor: number | null = null;
++  private partial = "";
++  private next = 0;
++
++  constructor(
++    private readonly begin: string,
++    private readonly end: RegExp,
++    private readonly maxLines: number,
++  ) {}
++
++  /** Takes everything the terminal still has, which ends at `endOffset`. True when it said more. */
++  feed(text: string, endOffset: number): boolean {
++    if (this.exitCode !== null) return false;
++    const start = endOffset - text.length;
++    if (this.cursor !== null && endOffset < this.cursor) {
++      // The terminal began anew, such as after a reconnect.
++      this.cursor = null;
++      this.partial = "";
++      this.lines = [];
++    }
++    if (this.cursor === null) {
++      const at = text.lastIndexOf(this.begin);
++      const lineEnd = at < 0 ? -1 : text.indexOf("\n", at);
++      if (lineEnd >= 0) this.cursor = start + lineEnd + 1;
++      else if (at < 0 && start > 0 && text.length > 100_000) {
++        this.cursor = start;
++        this.gap = true;
++      } else return false;
++    }
++    if (endOffset === this.cursor) return false;
++    let added = text.slice(Math.max(0, this.cursor - start));
++    if (this.cursor < start) {
++      // Both sides of the gap are cut mid-line.
++      this.gap = true;
++      this.partial = "";
++      added = added.slice(added.indexOf("\n") + 1);
++    }
++    this.cursor = endOffset;
++
++    const raws = (this.partial + added).split("\n");
++    this.partial = raws.pop()!;
++    if (raws.length === 0) return false;
++    const fresh: LogLine[] = [];
++    let level = this.lines.at(-1)?.level ?? null;
++    for (const raw of raws) {
++      const end = this.end.exec(raw);
++      if (end) {
++        this.exitCode = Number(end[1]);
++        break;
++      }
++      const line = readLine(raw, this.next, level);
++      level = line.level;
++      this.next += 1;
++      fresh.push(line);
++    }
++    let lines = [...this.lines, ...fresh];
++    // The end marker is printed on a line of its own, after an empty one.
++    const last = lines.at(-1);
++    if (this.exitCode !== null && last?.text === "" && last.at === null) lines.pop();
++    if (lines.length > this.maxLines + TRIM_LINES) lines = lines.slice(-this.maxLines);
++    this.lines = lines;
++    return true;
++  }
++}
++
++export interface StepTime {
++  readonly startedAt: string | null;
++}
++
++// How GitHub's runner begins a step's log.
++const STEP_START = /^(?:##\[group\]Run |Post job cleanup\.|Cleaning up orphan processes)/;
++
++/**
++ * Splits a GitHub job's log into its steps, which gh itself no longer names. A step's start is only
++ * known to the second, so within that second the line that opens a step decides.
++ */
++export function splitBySteps(
++  output: string,
++  steps: ReadonlyArray<StepTime>,
++): ReadonlyArray<string> {
++  const logs = steps.map((): string[] => []);
++  const starts = steps.map(({ startedAt }) => (startedAt ? Date.parse(startedAt) : Number.NaN));
++  const following = (index: number) =>
++    starts.findIndex((start, other) => other > index && !Number.isNaN(start));
++  let step = Math.max(0, following(-1));
++  for (const raw of output.split(/\r*\n/)) {
++    // Job, step, then the line.
++    const text = raw.split("\t").slice(2).join("\t");
++    if (text === "") continue;
++    const stamp = STAMP.exec(text);
++    if (stamp) {
++      const at = Date.parse(stamp[1]!);
++      const opens = STEP_START.test(text.slice(stamp[0].length));
++      let next = following(step);
++      if (opens && next > 0 && at >= starts[next]!) {
++        step = next;
++        next = following(step);
++      }
++      while (next > 0 && at >= starts[next]! + 1_000) {
++        step = next;
++        next = following(step);
++      }
++    }
++    logs[step]?.push(text);
++  }
++  return logs.map((lines) => lines.join("\n"));
++}
+diff --git a/apps/web/src/components/logs/logStream.test.ts b/apps/web/src/components/logs/logStream.test.ts
+new file mode 100644
+index 00000000..be3280f8
+--- /dev/null
++++ b/apps/web/src/components/logs/logStream.test.ts
+@@ -0,0 +1,58 @@
++import { expect, it, vi } from "vite-plus/test";
++
++import { type LogStreamState, openLogStream } from "./logStream";
++
++function fakeTerminal(failure: string | null = null) {
++  let shown = "facelift-docker>";
++  let listener: (text: string, ended: boolean, endOffset: number) => void = () => {};
++  const closed: string[] = [];
++  return {
++    closed,
++    print: (text: string) => {
++      shown += text;
++      listener(shown, false, shown.length);
++    },
++    terminal: {
++      open: async () => failure,
++      write: async () => true,
++      close: (id: string) => void closed.push(id),
++      watch: (_id: string, next: typeof listener) => {
++        listener = next;
++        next(shown, false, shown.length);
++        return () => {
++          listener = () => {};
++        };
++      },
++    },
++  };
++}
++
++it("reports lines as they come and closes its terminal when the log ends", async () => {
++  const fake = fakeTerminal();
++  const states: LogStreamState[] = [];
++  openLogStream(fake.terminal, "docker logs", 100, (state) => states.push(state));
++  await vi.waitFor(() => expect(states.at(-1)?.status).toBe("live"));
++  fake.print("\r\nFLB#\r\none\r\n");
++  await vi.waitFor(() => expect(states.at(-1)?.lines).toMatchObject([{ text: "one" }]));
++  fake.print("two\r\n\r\nFLE#0#\r\n");
++  expect(states.at(-1)).toMatchObject({
++    status: "ended",
++    lines: [{ text: "one" }, { text: "two" }],
++  });
++  expect(fake.closed).toHaveLength(1);
++});
++
++it("says why no terminal opened, and stays quiet once stopped", async () => {
++  const onChange = vi.fn();
++  openLogStream(fakeTerminal("Folder is gone").terminal, "x", 100, onChange);
++  await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
++  expect(onChange.mock.calls[0]![0]).toMatchObject({ status: "failed", reason: "Folder is gone" });
++
++  const fake = fakeTerminal();
++  const quiet = vi.fn();
++  openLogStream(fake.terminal, "x", 100, quiet)();
++  // Once by the stop, once more when the terminal that was still opening is there.
++  await vi.waitFor(() => expect(fake.closed).toHaveLength(2));
++  fake.print("\r\nFLB#\r\none\r\n");
++  expect(quiet).not.toHaveBeenCalled();
++});
+diff --git a/apps/web/src/components/logs/logStream.ts b/apps/web/src/components/logs/logStream.ts
+new file mode 100644
+index 00000000..1fa21a0f
+--- /dev/null
++++ b/apps/web/src/components/logs/logStream.ts
+@@ -0,0 +1,127 @@
++import { randomUUID } from "../../lib/utils";
++import { FACELIFT_TERMINAL_PREFIX } from "../../state/hiddenTerminals";
++import {
++  type DockerShellTerminal,
++  PROMPT,
++  PROMPT_TIMEOUT_MS,
++  SHELL_ENV,
++} from "../docker/dockerShell";
++import { LogAssembler, type LogLine } from "./logLines";
++
++const BEGIN = "FLB#";
++const END = /^FLE#(\d+)#/;
++const LINE = ` printf '\\n%s%s\\n' FLB '#'; (eval "$FACELIFT_LOG_SCRIPT") 2>&1; printf '\\n%s%s\\n' FLE "#$?#"\r`;
++const KEEP_ALIVE_MS = 20_000;
++/** A busy log changes far more often than anyone can read. */
++const NOTIFY_MS = 120;
++
++/**
++ * Follows a log only while this window keeps saying it is there. A reload can't close its terminal,
++ * and a shell that is following a log never counts as idle, so it would go on forever.
++ */
++export const followScript = (setup: string, command: string) => `${setup}
++stty -echo 2>/dev/null
++${command} &
++log=$!
++if printf 'x\\n' | (read -t 1 _) 2>/dev/null; then
++  quiet=0
++  while kill -0 $log 2>/dev/null; do
++    if read -t 1 _; then quiet=0; else quiet=$((quiet + 1)); fi
++    if [ $quiet -gt 180 ]; then kill $log; break; fi
++  done
++fi
++wait $log`;
++
++export interface LogStreamState {
++  readonly status: "connecting" | "live" | "ended" | "failed";
++  readonly lines: ReadonlyArray<LogLine>;
++  readonly gap: boolean;
++  /** Null until the command ends, and when the terminal went away first. */
++  readonly exitCode: number | null;
++  /** Why no terminal opened, when it said. */
++  readonly reason: string | null;
++}
++
++export const CONNECTING: LogStreamState = {
++  status: "connecting",
++  lines: [],
++  gap: false,
++  exitCode: null,
++  reason: null,
++};
++
++/** Runs `script` in a hidden terminal and reports its lines as they come. Returns how to stop it. */
++export function openLogStream(
++  terminal: DockerShellTerminal,
++  script: string,
++  maxLines: number,
++  onChange: (state: LogStreamState) => void,
++): () => void {
++  const id = `${FACELIFT_TERMINAL_PREFIX}${randomUUID()}`;
++  const log = new LogAssembler(BEGIN, END, maxLines);
++  let sent = false;
++  let done = false;
++  let unwatch = () => {};
++  let notify: ReturnType<typeof setTimeout> | undefined;
++  let keepAlive: ReturnType<typeof setInterval> | undefined;
++  let promptTimer: ReturnType<typeof setTimeout> | undefined;
++
++  const stop = () => {
++    if (done) return;
++    done = true;
++    clearTimeout(notify);
++    clearTimeout(promptTimer);
++    clearInterval(keepAlive);
++    unwatch();
++    terminal.close(id);
++  };
++  const report = (status: LogStreamState["status"], reason: string | null = null) =>
++    onChange({ status, lines: log.lines, gap: log.gap, exitCode: log.exitCode, reason });
++  const finish = (status: "ended" | "failed", reason: string | null = null) => {
++    if (done) return;
++    stop();
++    report(status, reason);
++  };
++
++  const onText = (text: string, ended: boolean, endOffset: number) => {
++    if (done) return;
++    if (!sent) {
++      if (ended) return finish("failed");
++      // Input sent before the prompt can make the shell quit without running it.
++      if (!text.includes(PROMPT)) return;
++      sent = true;
++      clearTimeout(promptTimer);
++      void terminal.write(id, LINE).then((written) => {
++        if (!written) finish("failed");
++        // A log can stay empty for as long as it likes.
++        else if (!done) report("live");
++      });
++      keepAlive = setInterval(() => void terminal.write(id, "\n"), KEEP_ALIVE_MS);
++      return;
++    }
++    const changed = log.feed(text, endOffset);
++    if (log.exitCode !== null || ended) return finish("ended");
++    if (!changed) return;
++    notify ??= setTimeout(() => {
++      notify = undefined;
++      report("live");
++    }, NOTIFY_MS);
++  };
++
++  void terminal.open(id, { ...SHELL_ENV, FACELIFT_LOG_SCRIPT: script }).then((failure) => {
++    if (done) {
++      // Closed while it was still opening.
++      terminal.close(id);
++      return;
++    }
++    if (failure !== null) {
++      finish("failed", failure);
++      return;
++    }
++    promptTimer = setTimeout(() => finish("failed"), PROMPT_TIMEOUT_MS);
++    unwatch = terminal.watch(id, onText);
++    // It reports right away, which can already be the end.
++    if (done) unwatch();
++  });
++  return stop;
++}
+diff --git a/apps/web/src/components/logs/logTarget.test.ts b/apps/web/src/components/logs/logTarget.test.ts
+new file mode 100644
+index 00000000..ee2c81d0
+--- /dev/null
++++ b/apps/web/src/components/logs/logTarget.test.ts
+@@ -0,0 +1,70 @@
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { expect, it } from "vite-plus/test";
++
++import { useRightPanelStore } from "../../rightPanelStore";
++import { logScript, terminalCommand } from "./logCommands";
++import { isLogTarget, type LogTarget, logSurfaceId, logTitle } from "./logTarget";
++
++const pod: LogTarget = {
++  source: "kubernetes",
++  context: "prod",
++  namespace: "shop",
++  pod: "web-7f9c4",
++  container: "app",
++  containers: [{ name: "app", restarted: true }],
++  previous: false,
++};
++const run: LogTarget = {
++  source: "ci",
++  root: "/repo",
++  scope: { provider: "azure", org: "https://dev.azure.com/org", project: "Tools" },
++  run: { id: "2338", workflow: "terraform", number: "#1", level: "failed", url: null },
++};
++
++it("keeps one tab per pod whichever container or run it shows", () => {
++  expect(logSurfaceId({ ...pod, container: "sidecar", previous: true })).toBe(logSurfaceId(pod));
++  expect(logSurfaceId({ ...pod, context: "staging" })).not.toBe(logSurfaceId(pod));
++  expect(logTitle(run)).toBe("terraform #1");
++});
++
++it("accepts saved targets and refuses broken ones", () => {
++  for (const target of [pod, run]) {
++    expect(isLogTarget(JSON.parse(JSON.stringify(target)))).toBe(true);
++  }
++  expect(isLogTarget({ ...pod, containers: null })).toBe(false);
++  expect(isLogTarget({ ...run, scope: { provider: "azure" } })).toBe(false);
++  expect(isLogTarget(null)).toBe(false);
++});
++
++it("follows a live log, reads a past one once, and refuses names a shell could run", () => {
++  expect(logScript(pod, 200)).toContain("--follow --tail=200 --timestamps");
++  const previous = logScript({ ...pod, previous: true }, 200);
++  expect(previous).toContain("--previous --tail=200");
++  expect(previous).not.toContain("read -t");
++  const docker = { source: "docker", title: "api" } as const;
++  expect(logScript({ ...docker, container: "api-1" }, 1_000)).toContain("--tail 1000 api-1 &");
++  expect(logScript({ ...docker, container: "api; rm -rf /" }, 1_000)).toBeNull();
++  expect(logScript({ ...pod, pod: "x$(id)" }, 200)).toBeNull();
++  expect(terminalCommand(pod)).not.toContain("--timestamps");
++});
++
++it("opens a tab per log, updates it in place, and lets a list swap the log it is next to", () => {
++  const ref = {
++    environmentId: EnvironmentId.make("env"),
++    threadId: ThreadId.make("thread"),
++  };
++  const { openLog } = useRightPanelStore.getState();
++  const state = () => useRightPanelStore.getState().byThreadKey[scopedThreadKey(ref)]!;
++  const other: LogTarget = { ...pod, pod: "db-0" };
++  openLog(ref, pod, null);
++  openLog(ref, { ...pod, previous: true }, null);
++  expect(state().surfaces).toMatchObject([{ kind: "log", target: { previous: true } }]);
++  openLog(ref, run, null);
++  openLog(ref, other, logSurfaceId(pod));
++  expect(state().surfaces.map(({ id }) => id)).toEqual([logSurfaceId(other), logSurfaceId(run)]);
++  // Already open in a tab of its own, so that one shows instead of a second.
++  openLog(ref, run, logSurfaceId(other));
++  expect(state().surfaces).toHaveLength(2);
++  expect(state().activeSurfaceId).toBe(logSurfaceId(run));
++});
+diff --git a/apps/web/src/components/logs/logTarget.ts b/apps/web/src/components/logs/logTarget.ts
+new file mode 100644
+index 00000000..9e64b349
+--- /dev/null
++++ b/apps/web/src/components/logs/logTarget.ts
+@@ -0,0 +1,100 @@
++import type { CiScope } from "../ci/ciCommands";
++import type { CiRun } from "../ci/ciState";
++
++export interface KubernetesLogContainer {
++  readonly name: string;
++  /** It restarted, so the run before that has a log too. */
++  readonly restarted: boolean;
++}
++
++/** What a log tab shows. Saved with the tab, so it holds no more than finding the log again needs. */
++export type LogTarget =
++  | { readonly source: "docker"; readonly container: string; readonly title: string }
++  | { readonly source: "docker-build"; readonly build: string; readonly title: string }
++  | {
++      readonly source: "docker-compose";
++      readonly command: string;
++      readonly title: string;
++    }
++  | {
++      readonly source: "kubernetes";
++      readonly context: string;
++      readonly namespace: string;
++      readonly pod: string;
++      readonly container: string;
++      readonly containers: ReadonlyArray<KubernetesLogContainer>;
++      /** The run before the last restart, which is where a crash says why. */
++      readonly previous: boolean;
++    }
++  | {
++      readonly source: "ci";
++      readonly root: string;
++      readonly scope: CiScope;
++      readonly run: Pick<CiRun, "id" | "workflow" | "number" | "level" | "url">;
++    };
++
++export type LogSurfaceId = `log:${string}`;
++
++/** One tab per container, pod or run: its other containers and jobs are picked inside it. */
++export function logSurfaceId(target: LogTarget): LogSurfaceId {
++  const key =
++    target.source === "docker"
++      ? [target.container]
++      : target.source === "docker-build"
++        ? [target.build]
++        : target.source === "docker-compose"
++          ? [target.command]
++          : target.source === "kubernetes"
++            ? [target.context, target.namespace, target.pod]
++            : [
++                target.scope.provider,
++                target.scope.provider === "azure" ? target.scope.org : (target.scope.repo ?? ""),
++                target.run.id,
++              ];
++  return `log:${target.source}:${JSON.stringify(key)}`;
++}
++
++export function logTitle(target: LogTarget): string {
++  if (target.source === "kubernetes") return target.pod;
++  if (target.source === "ci") return `${target.run.workflow} ${target.run.number}`;
++  return target.title;
++}
++
++const isRecord = (value: unknown): value is Record<string, unknown> =>
++  typeof value === "object" && value !== null;
++const areStrings = (value: Record<string, unknown>, ...keys: ReadonlyArray<string>) =>
++  keys.every((key) => typeof value[key] === "string");
++const isNullableString = (value: unknown) => value === null || typeof value === "string";
++
++/** Checks a tab read back from storage. The commands check the names again. */
++export function isLogTarget(value: unknown): value is LogTarget {
++  if (!isRecord(value)) return false;
++  switch (value.source) {
++    case "docker":
++      return areStrings(value, "container", "title");
++    case "docker-build":
++      return areStrings(value, "build", "title");
++    case "docker-compose":
++      return areStrings(value, "command", "title");
++    case "kubernetes":
++      return (
++        areStrings(value, "context", "namespace", "pod", "container") &&
++        typeof value.previous === "boolean" &&
++        Array.isArray(value.containers) &&
++        value.containers.every((entry) => isRecord(entry) && areStrings(entry, "name"))
++      );
++    case "ci": {
++      const { scope, run } = value;
++      if (!isRecord(scope) || !isRecord(run) || typeof value.root !== "string") return false;
++      return (
++        areStrings(run, "id", "workflow", "number", "level") &&
++        isNullableString(run.url) &&
++        (scope.provider === "azure"
++          ? areStrings(scope, "org", "project")
++          : scope.provider === "github" && isNullableString(scope.repo))
++      );
++    }
++    default:
++      return false;
++  }
++}
+diff --git a/apps/web/src/components/logs/openLog.ts b/apps/web/src/components/logs/openLog.ts
+new file mode 100644
+index 00000000..56f614cb
+--- /dev/null
++++ b/apps/web/src/components/logs/openLog.ts
+@@ -0,0 +1,22 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { createContext, useContext } from "react";
++
++import { useRightPanelStore } from "../../rightPanelStore";
++import { logSurfaceId, type LogTarget } from "./logTarget";
++
++/** The log tab a list is shown next to, if any. */
++export const LogSplitContext = createContext<string | null>(null);
++
++export interface LogOpener {
++  /** Opens a tab, or shows the log in the tab the list is part of. */
++  readonly open: (target: LogTarget) => void;
++  readonly isShown: (target: LogTarget) => boolean;
++}
++
++export function useLogOpener(threadRef: ScopedThreadRef): LogOpener {
++  const shown = useContext(LogSplitContext);
++  return {
++    open: (target) => useRightPanelStore.getState().openLog(threadRef, target, shown),
++    isShown: (target) => shown !== null && logSurfaceId(target) === shown,
++  };
++}
+diff --git a/apps/web/src/components/logs/useCiLog.ts b/apps/web/src/components/logs/useCiLog.ts
+new file mode 100644
+index 00000000..f3b1b3f8
+--- /dev/null
++++ b/apps/web/src/components/logs/useCiLog.ts
+@@ -0,0 +1,178 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useEffect, useEffectEvent, useState } from "react";
++
++import { jobLogEnv, RUN_ENV_COMMAND, runDetailEnv, stepLogEnv } from "../ci/ciCommands";
++import {
++  type CiLogJob,
++  type CiProblem,
++  ciProblem,
++  isUnfinished,
++  parseCiLogJobs,
++} from "../ci/ciState";
++import type { CiAnswer } from "../ci/useCi";
++import { createDockerShell } from "../docker/dockerShell";
++import { useDockerTerminal } from "../docker/useDocker";
++import { type LogLine, readLines, splitBySteps } from "./logLines";
++import type { LogTarget } from "./logTarget";
++
++type CiTarget = Extract<LogTarget, { source: "ci" }>;
++
++const POLL_MS = 10_000;
++const TIMEOUT_MS = 60_000;
++/** Lines of different steps must not share a number. */
++const STEP_SPAN = 1_000_000;
++
++function useCiShell(threadRef: ScopedThreadRef) {
++  const { terminal } = useDockerTerminal(threadRef);
++  return async (
++    env: Record<string, string>,
++    provider: CiTarget["scope"]["provider"],
++  ): Promise<CiAnswer<string>> => {
++    const shell = createDockerShell(terminal, env);
++    const result = await shell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++    shell.dispose();
++    if (!result.ok) {
++      return { problem: { kind: "unreachable", provider, detail: result.reason ?? "" } };
++    }
++    return result.exitCode === 0
++      ? { value: result.output }
++      : { problem: ciProblem(provider, result.output, result.exitCode) };
++  };
++}
++
++/** A run's jobs and their steps, read again until the run is over. */
++export function useCiLogJobs(threadRef: ScopedThreadRef, target: CiTarget, active: boolean) {
++  const run = useCiShell(threadRef);
++  const [attempt, setAttempt] = useState(0);
++  const [answer, setAnswer] = useState<CiAnswer<ReadonlyArray<CiLogJob>> | null>(null);
++  const read = useEffectEvent(async (): Promise<CiAnswer<ReadonlyArray<CiLogJob>>> => {
++    const { scope } = target;
++    const env = runDetailEnv(target.root, scope, target.run.id);
++    if (env === null) {
++      return { problem: { kind: "failed", provider: scope.provider, detail: "" } };
++    }
++    const result = await run(env, scope.provider);
++    return "problem" in result ? result : { value: parseCiLogJobs(scope.provider, result.value) };
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polls an unfinished run while the tab is visible.
++  useEffect(() => {
++    if (!active || attempt < 0) return;
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const poll = async () => {
++      const next = await read();
++      if (stopped) return;
++      // A run that was being followed stays on screen through a failed read.
++      setAnswer((current) =>
++        "problem" in next && current !== null && "value" in current ? current : next,
++      );
++      const waiting = "problem" in next || next.value.length === 0 || next.value.some(isUnfinished);
++      if (waiting) timer = setTimeout(() => void poll(), POLL_MS);
++    };
++    void poll();
++    return () => {
++      stopped = true;
++      clearTimeout(timer);
++    };
++  }, [active, attempt]);
++
++  return {
++    answer,
++    retry: () => {
++      setAnswer(null);
++      setAttempt((count) => count + 1);
++    },
++  };
++}
++
++export type StepLog = { readonly lines: ReadonlyArray<LogLine> } | { readonly problem: CiProblem };
++
++/**
++ * Logs of `job`'s steps by step key. GitHub gives a finished job's log in one piece; Azure one per
++ * step, so those are read once a step in `open` asks for it.
++ */
++export function useCiStepLogs(
++  threadRef: ScopedThreadRef,
++  target: CiTarget,
++  job: CiLogJob | null,
++  open: ReadonlyArray<string>,
++  active: boolean,
++) {
++  const run = useCiShell(threadRef);
++  const [logs, setLogs] = useState<ReadonlyMap<string, StepLog>>(() => new Map());
++  const github = target.scope.provider === "github";
++  const wanted =
++    job === null
++      ? []
++      : github
++        ? isUnfinished(job) || logs.has(`${job.id}/0`)
++          ? []
++          : [job.id]
++        : job.steps.flatMap(({ key, logId, level }) =>
++            logId !== null &&
++            level !== "running" &&
++            open.includes(key) &&
++            !logs.has(`${job.id}/${key}`)
++              ? [`${job.id}/${key}`]
++              : [],
++          );
++
++  const readGithub = useEffectEvent(async (jobId: string) => {
++    const steps = job?.steps ?? [];
++    const env = jobLogEnv(target.root, target.scope, jobId);
++    const result = env && (await run(env, "github"));
++    if (!result) return null;
++    const parts = "value" in result ? splitBySteps(result.value, steps) : [];
++    const failure: CiProblem | null =
++      "problem" in result
++        ? result.problem
++        : parts.every((part) => part === "")
++          ? ciProblem("github", result.value, 1)
++          : null;
++    return steps.map(
++      ({ key }, index) =>
++        [
++          `${jobId}/${key}`,
++          failure
++            ? { problem: failure }
++            : { lines: readLines(parts[index] ?? "", index * STEP_SPAN) },
++        ] as const,
++    );
++  });
++  const readAzure = useEffectEvent(async (id: string) => {
++    const index = job?.steps.findIndex(({ key }) => `${job.id}/${key}` === id) ?? -1;
++    const logId = job?.steps[index]?.logId ?? null;
++    const env = logId && stepLogEnv(target.scope, target.run.id, logId);
++    const result = env && (await run(env, "azure"));
++    if (!result) return null;
++    const log: StepLog =
++      "problem" in result
++        ? result
++        : /^ERROR: /.test(result.value)
++          ? { problem: ciProblem("azure", result.value, 1) }
++          : { lines: readLines(result.value, index * STEP_SPAN) };
++    return [[id, log] as const];
++  });
++
++  const key = wanted.join("\n");
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reads the logs of the steps the user opens.
++  useEffect(() => {
++    if (!active || key === "") return;
++    let stopped = false;
++    void Promise.all(
++      key.split("\n").map(async (id) => {
++        const entries = await (github ? readGithub(id) : readAzure(id));
++        if (!stopped && entries) setLogs((current) => new Map([...current, ...entries]));
++      }),
++    );
++    return () => {
++      stopped = true;
++    };
++  }, [active, key, github]);
++
++  return {
++    logOf: (stepKey: string) => (job === null ? undefined : logs.get(`${job.id}/${stepKey}`)),
++    clear: () => setLogs(new Map()),
++  };
++}
+diff --git a/apps/web/src/components/logs/useComposeUp.ts b/apps/web/src/components/logs/useComposeUp.ts
+new file mode 100644
+index 00000000..cafa0407
+--- /dev/null
++++ b/apps/web/src/components/logs/useComposeUp.ts
+@@ -0,0 +1,27 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { msg, useMessages } from "gt-react";
++
++import { useDockerTerminal } from "../docker/useDocker";
++import { stackedThreadToast, toastManager } from "../ui/toast";
++import { startComposeRun } from "./composeRuns";
++
++/** Runs a Compose command and shows its output in a log tab. */
++export function useComposeUp(threadRef: ScopedThreadRef) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  return (command: string) =>
++    startComposeRun({
++      threadRef,
++      target: { source: "docker-compose", command, title: m(msg("Compose up")) },
++      terminal,
++      onFailed: ({ lines, reason }) =>
++        toastManager.add(
++          stackedThreadToast({
++            type: "error",
++            title: m(msg("Compose up failed")),
++            description:
++              reason ?? lines.at(-1)?.text ?? m(msg("It ended without saying what went wrong.")),
++          }),
++        ),
++    });
++}
+diff --git a/apps/web/src/components/logs/useLogStream.ts b/apps/web/src/components/logs/useLogStream.ts
+new file mode 100644
+index 00000000..301010d7
+--- /dev/null
++++ b/apps/web/src/components/logs/useLogStream.ts
+@@ -0,0 +1,38 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useEffect, useEffectEvent, useState } from "react";
++
++import { useDockerTerminal } from "../docker/useDocker";
++import { CONNECTING, type LogStreamState, openLogStream } from "./logStream";
++
++const MIN_KEPT_LINES = 5_000;
++
++/** Runs `script` while `active` and keeps the lines it prints. */
++export function useLogStream(
++  threadRef: ScopedThreadRef,
++  script: string | null,
++  tail: number,
++  active: boolean,
++) {
++  const { terminal } = useDockerTerminal(threadRef);
++  const [attempt, setAttempt] = useState(0);
++  const [reading, setReading] = useState<{ script: string; state: LogStreamState } | null>(null);
++  const start = useEffectEvent((command: string) =>
++    openLogStream(terminal, command, Math.max(tail, MIN_KEPT_LINES), (state) =>
++      setReading({ script: command, state }),
++    ),
++  );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the log while the tab is visible.
++  useEffect(() => {
++    if (!active || script === null || attempt < 0) return;
++    return start(script);
++  }, [active, script, attempt]);
++
++  return {
++    state: reading !== null && reading.script === script ? reading.state : CONNECTING,
++    restart: () => {
++      setReading(null);
++      setAttempt((count) => count + 1);
++    },
++  };
++}
+diff --git a/apps/web/src/components/logs/useLogTools.ts b/apps/web/src/components/logs/useLogTools.ts
+new file mode 100644
+index 00000000..4b0863cd
+--- /dev/null
++++ b/apps/web/src/components/logs/useLogTools.ts
+@@ -0,0 +1,45 @@
++import * as Schema from "effect/Schema";
++import { useState } from "react";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import type { LogView } from "./LogBody";
++import type { LogLine } from "./logLines";
++
++const SavedView = Schema.Struct({ times: Schema.Boolean, wrap: Schema.Boolean });
++const DEFAULT_VIEW = { times: true, wrap: true };
++
++/** What the toolbar controls: finding text, and which lines show and how. */
++export function useLogTools(lines: ReadonlyArray<LogLine>) {
++  const [query, setQuery] = useState("");
++  const [at, setAt] = useState<number | null>(null);
++  const [errorsOnly, setErrorsOnly] = useState(false);
++  const [saved, setSaved] = useLocalStorage("facelift:logs:view", DEFAULT_VIEW, SavedView);
++  const wanted = query.trim().toLowerCase();
++  const matches =
++    wanted === ""
++      ? []
++      : lines.flatMap(({ n, text, level }) =>
++          (!errorsOnly || level === "error") && text.toLowerCase().includes(wanted) ? [n] : [],
++        );
++  // The newest match until one is picked, since that is where a log is read from.
++  const picked = at === null ? -1 : matches.indexOf(at);
++  const index = picked >= 0 ? picked : matches.length - 1;
++  const current = matches[index] ?? null;
++  const view: LogView = { ...saved, query: wanted, current, errorsOnly };
++  return {
++    view,
++    query,
++    setQuery: (next: string) => {
++      setQuery(next);
++      setAt(null);
++    },
++    found: { index, count: matches.length },
++    step: (by: number) => {
++      if (matches.length > 0) setAt(matches[(index + by + matches.length) % matches.length]!);
++    },
++    setErrorsOnly,
++    setView: (change: Partial<typeof DEFAULT_VIEW>) => setSaved({ ...saved, ...change }),
++  };
++}
++
++export type LogTools = ReturnType<typeof useLogTools>;
+diff --git a/apps/web/src/lib/copyThreadReference.ts b/apps/web/src/lib/copyThreadReference.ts
+index 30980d29..9a057007 100644
+--- a/apps/web/src/lib/copyThreadReference.ts
++++ b/apps/web/src/lib/copyThreadReference.ts
+@@ -326,6 +326,7 @@ export function resolveActiveReferenceCopyTarget(
+       case "docker":
+       case "kubernetes":
+       case "ci":
++      case "log":
+       case "device":
+       case "terminal":
+       case "workflow-run":
+diff --git a/apps/web/src/reopenClosedView.ts b/apps/web/src/reopenClosedView.ts
+index 4be25c74..9f69ffe8 100644
+--- a/apps/web/src/reopenClosedView.ts
++++ b/apps/web/src/reopenClosedView.ts
+@@ -174,6 +174,9 @@ function reopenPanelTab(
+     case "linked-thread":
+       panels.openLinkedThread(ref, surface);
+       break;
++    case "log":
++      panels.openLog(ref, surface.target, null);
++      break;
+     case "workflow-run":
+       return false;
+     default:
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 7082404f..1a3abf24 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -8,6 +8,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import { create } from "zustand";
+ import { persist } from "zustand/middleware";
+ 
++import {
++  isLogTarget,
++  type LogSurfaceId,
++  logSurfaceId,
++  type LogTarget,
++} from "./components/logs/logTarget";
++
+ import { useClosedViewStore } from "./closedViewStore";
+ import { createTabMergedStorage } from "./lib/storage";
+ import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
+@@ -33,6 +40,7 @@ const RIGHT_PANEL_KINDS = [
+   "docker",
+   "kubernetes",
+   "ci",
++  "log",
+   "issue",
+   "thread",
+   "linked-thread",
+@@ -100,6 +108,8 @@ export type RightPanelSurface =
+   | { id: "docker"; kind: "docker" }
+   | { id: "kubernetes"; kind: "kubernetes" }
+   | { id: "ci"; kind: "ci" }
++  /** The log of a container, pod or CI run, opened from the tab that lists it. */
++  | { id: LogSurfaceId; kind: "log"; target: LogTarget }
+   /**
+    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
+    * the reference lives in the id so several issues can stay open as peer tabs.
+@@ -220,7 +230,14 @@ interface RightPanelStoreState {
+     ref: ScopedThreadRef,
+     kind: Exclude<
+       RightPanelKind,
+-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
++      | "file"
++      | "terminal"
++      | "pull-request"
++      | "issue"
++      | "thread"
++      | "linked-thread"
++      | "workflow-run"
++      | "log"
+     >,
+   ) => void;
+   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
+@@ -285,6 +302,8 @@ interface RightPanelStoreState {
+   /** Clears the surface's pending link only while it is still `revealUrl`. */
+   settlePullRequestReveal: (ref: ScopedThreadRef, surfaceId: string, revealUrl: string) => void;
+   openTerminal: (ref: ScopedThreadRef, terminalId: string) => void;
++  /** Shows a log in its tab, or in place of the log tab `replaceId`. */
++  openLog: (ref: ScopedThreadRef, target: LogTarget, replaceId: string | null) => void;
+   splitTerminal: (
+     ref: ScopedThreadRef,
+     surfaceId: string,
+@@ -357,6 +376,7 @@ const singletonSurface = (
+     | "thread"
+     | "linked-thread"
+     | "workflow-run"
++    | "log"
+   >,
+ ): RightPanelSurface => {
+   switch (kind) {
+@@ -861,6 +881,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
+                     }
+                     // Also drops kinds this build does not know, such as one a newer build saved.
+                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
++                    if (surface.kind === "log" && !isLogTarget(surface.target)) return [];
+                     if (surface.kind === "linked-thread") {
+                       const decoded = decodeLinkedThreadSurface(surface);
+                       return decoded === null ? [] : [decoded];
+@@ -1505,6 +1526,24 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
+             upsertSurface(current, terminalSurface(terminalId)),
+           ),
+         ),
++      openLog: (ref, target, replaceId) =>
++        set((state) =>
++          userAction(state, scopedThreadKey(ref), (current) => {
++            const surface = { id: logSurfaceId(target), kind: "log", target } as const;
++            const replaced = current.surfaces.some(({ id }) => id === surface.id)
++              ? surface.id
++              : replaceId;
++            return upsertSurface(
++              {
++                ...current,
++                surfaces: current.surfaces.map((entry) =>
++                  entry.id === replaced ? surface : entry,
++                ),
++              },
++              surface,
++            );
++          }),
++        ),
+       splitTerminal: (ref, surfaceId, terminalId, direction = "horizontal") =>
+         set((state) =>
+           userAction(state, scopedThreadKey(ref), (current) => ({

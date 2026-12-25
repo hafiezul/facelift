@@ -38,6 +38,8 @@ In the right panel:
 
 - **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, add a failed container's error and logs to the chat, and clean up volumes, images, builds and networks.
 - **Kubernetes tab:** see whether your workspace's Argo CD apps are synced and healthy, why pods fail, and their events and logs. It only reads and needs `kubectl`, not an Argo CD login.
+- **CI tab:** see GitHub Actions and Azure Pipelines runs for your workspace's branch, inspect failed jobs and steps, rerun or cancel runs, and add a failure report to chat.
+- **Logs:** read Docker, Kubernetes and CI logs in the panel. Find text, show only errors, and add the lines you select to chat.
 
 The [frontend guide](./frontend) has the details and limitations of each.
 

@@ -1,0 +1,3756 @@
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index 2af51272..a187d711 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -66,6 +66,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+     case "subagents":
+     case "docker":
+     case "kubernetes":
++    case "ci":
+       return surface.id === surface.kind;
+     case "preview":
+       return surface.resourceId === null || typeof surface.resourceId === "string";
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index f930fae7..8aa13872 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2896,6 +2896,7 @@ export default function ChatView(props: ChatViewProps) {
+     addDiffSurfaceStable,
+     addDockerSurfaceStable,
+     addKubernetesSurfaceStable,
++    addCiSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+@@ -4999,6 +5000,7 @@ export default function ChatView(props: ChatViewProps) {
+           onAddDevice={addDeviceSurfaceStable}
+           onAddDocker={addDockerSurfaceStable}
+           onAddKubernetes={addKubernetesSurfaceStable}
++          onAddCi={addCiSurfaceStable}
+           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+           browserAvailable={canOperatePreview && browserAvailable}
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 3af92b2e..0ba12139 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -42,6 +42,7 @@ import { CSS } from "@dnd-kit/utilities";
+ import {
+   Bot,
+   CircleDotIcon,
++  CirclePlayIcon,
+   ContainerIcon,
+   ShipWheelIcon,
+   Smartphone,
+@@ -185,6 +186,8 @@ export interface RightPanelTabsProps {
+   onAddDocker?: (() => void) | undefined;
+   /** Absent where Kubernetes is not offered (e.g. non-thread pages). */
+   onAddKubernetes?: (() => void) | undefined;
++  /** Absent where CI is not offered (e.g. non-thread pages). */
++  onAddCi?: (() => void) | undefined;
+   /** Absent where subagents are not offered (e.g. non-thread pages). */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -384,6 +387,8 @@ function RightPanelEmptyState(props: {
+   onAddDocker?: (() => void) | undefined;
+   /** Absent where Kubernetes is not offered (e.g. non-thread pages). */
+   onAddKubernetes?: (() => void) | undefined;
++  /** Absent where CI is not offered (e.g. non-thread pages). */
++  onAddCi?: (() => void) | undefined;
+   /** Absent where subagents are not offered. */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -489,6 +494,19 @@ function RightPanelEmptyState(props: {
+           },
+         ]
+       : []),
++    ...(props.onAddCi
++      ? [
++          {
++            label: msg("CI"),
++            description: msg("See GitHub Actions and Azure Pipelines runs."),
++            icon: CirclePlayIcon,
++            shortcut: "I",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
++            onClick: props.onAddCi,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -723,6 +741,8 @@ function surfaceTitle(
+       return resolve(msg("Docker"));
+     case "kubernetes":
+       return resolve(msg("Kubernetes"));
++    case "ci":
++      return resolve(msg("CI"));
+     case "device":
+       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
+     case "thread":
+@@ -849,6 +869,8 @@ function SurfaceIcon({
+       return <ContainerIcon className="size-3 shrink-0" />;
+     case "kubernetes":
+       return <ShipWheelIcon className="size-3 shrink-0" />;
++    case "ci":
++      return <CirclePlayIcon className="size-3 shrink-0" />;
+     case "device":
+       return surface.target?.platform === "ios" ? (
+         <AppleIcon className="size-3 shrink-0" />
+@@ -1494,6 +1516,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+           },
+         ]
+       : []),
++    ...(props.onAddCi
++      ? [
++          {
++            label: msg("CI"),
++            icon: CirclePlayIcon,
++            shortcut: "I",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
++            onClick: props.onAddCi,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -2066,6 +2100,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+             onAddDevice={props.onAddDevice}
+             onAddDocker={props.onAddDocker}
+             onAddKubernetes={props.onAddKubernetes}
++            onAddCi={props.onAddCi}
+             onAddSubagents={props.onAddSubagents}
+             onAddSideChat={props.onAddSideChat}
+             browserAvailable={props.browserAvailable}
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index b9e56fa2..5daed1a8 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -51,6 +51,9 @@ const DockerPanel = lazyPanel(async () => ({
+ const KubernetesPanel = lazyPanel(async () => ({
+   default: (await import("../kubernetes/KubernetesPanel")).KubernetesPanel,
+ }));
++const CiPanel = lazyPanel(async () => ({
++  default: (await import("../ci/CiPanel")).CiPanel,
++}));
+ const DevicePanel = lazyPanel(async () => ({
+   default: (await import("../device/DevicePanel")).DevicePanel,
+ }));
+@@ -438,6 +441,18 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+           />
+         </Suspense>
+       );
++    case "ci":
++      return (
++        <Suspense fallback={null}>
++          <CiPanel
++            key={scopedThreadKey(threadRef)}
++            threadRef={threadRef}
++            workspaceRoot={props.files.workspaceRoot}
++            visible={visible}
++            onAddToChat={props.terminal.onAddTerminalContext}
++          />
++        </Suspense>
++      );
+     case "thread":
+       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
+       return (
+diff --git a/apps/web/src/components/chat/useRightPanelActions.ts b/apps/web/src/components/chat/useRightPanelActions.ts
+index 080c2711..34be351f 100644
+--- a/apps/web/src/components/chat/useRightPanelActions.ts
++++ b/apps/web/src/components/chat/useRightPanelActions.ts
+@@ -196,6 +196,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     useRightPanelStore.getState().open(activeThreadRef, "kubernetes");
+   };
+   const addKubernetesSurfaceStable = useStableCallback(addKubernetesSurface);
++  const addCiSurface = () => {
++    if (!activeThreadRef || !activeProject) return;
++    useRightPanelStore.getState().open(activeThreadRef, "ci");
++  };
++  const addCiSurfaceStable = useStableCallback(addCiSurface);
+   const addDeviceSurface = () => {
+     if (!activeThreadRef) return;
+     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
+@@ -383,6 +388,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     addDiffSurfaceStable,
+     addDockerSurfaceStable,
+     addKubernetesSurfaceStable,
++    addCiSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+diff --git a/apps/web/src/components/ci/CiPanel.tsx b/apps/web/src/components/ci/CiPanel.tsx
+new file mode 100644
+index 00000000..6739c8a4
+--- /dev/null
++++ b/apps/web/src/components/ci/CiPanel.tsx
+@@ -0,0 +1,500 @@
++import {
++  hostAccountsFor,
++  readHostCredentialSettings,
++} from "@t3tools/client-runtime/source-control-clients";
++import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { textDirection } from "@t3tools/shared/textDirection";
++import * as Schema from "effect/Schema";
++import { part, plural, T, useGT } from "gt-react";
++import { CirclePlayIcon } from "lucide-react";
++import { type ReactNode, useState } from "react";
++
++import { useOpenLink } from "../../browser/useOpenLink";
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useEnvironmentSettings } from "../../hooks/useSettings";
++import type { TerminalContextSelection } from "../../lib/terminalContext";
++import { useThreadShell } from "../../state/entities";
++import { useEnvironmentScope } from "../../state/session";
++import { DockerFooter, GROUP_LABEL_CLASS, NEXT_GROUP_CLASS } from "../docker/DockerRows";
++import { useOpenInTerminal } from "../kubernetes/useKubernetes";
++import { Button } from "../ui/button";
++import { CollapsibleSectionHeader, SectionHeaderStatus } from "../ui/collapsible-section-header";
++import { ScrollArea } from "../ui/scroll-area";
++import { Spinner } from "../ui/spinner";
++import type { CiScope } from "./ciCommands";
++import { CiRunRow, type CiRowTools } from "./CiRows";
++import { CiScopeBar } from "./CiScopeBar";
++import { AzurePipelineSetup } from "./CiSetup";
++import {
++  type CiProblem,
++  type CiRun,
++  type CiWorkspaceRepo,
++  type CiWorkspaceSetup,
++  groupRuns,
++  workflowNames,
++} from "./ciState";
++import { useAzurePipelineLookup, useCiDetect, useCiRuns } from "./useCi";
++import { useCiProblemText } from "./useCiProblemText";
++
++const RememberedCiScope = Schema.NullOr(
++  Schema.Union([
++    Schema.Struct({
++      provider: Schema.Literal("github"),
++      repo: Schema.NullOr(Schema.String),
++    }),
++    Schema.Struct({
++      provider: Schema.Literal("azure"),
++      org: Schema.String,
++      project: Schema.String,
++    }),
++  ]),
++);
++
++function Message(props: {
++  readonly title: string;
++  readonly detail: string;
++  readonly children?: ReactNode;
++}) {
++  return (
++    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
++      <CirclePlayIcon aria-hidden className="size-6 text-muted-foreground/60" />
++      <p className="text-sm font-medium">{props.title}</p>
++      <p
++        dir={textDirection(props.detail)}
++        className="max-w-72 text-xs wrap-anywhere text-muted-foreground"
++      >
++        {props.detail}
++      </p>
++      {props.children}
++    </div>
++  );
++}
++
++function Problem(props: {
++  readonly problem: CiProblem;
++  readonly onRetry: () => void;
++  readonly secondary?: ReactNode;
++}) {
++  const { title, detail, raw } = useCiProblemText()(props.problem);
++  return (
++    <Message title={title} detail={detail}>
++      {raw ? (
++        <p
++          dir={textDirection(raw)}
++          className="max-w-72 text-2xs wrap-anywhere text-muted-foreground select-text"
++        >
++          {raw}
++        </p>
++      ) : null}
++      <div className="flex items-center gap-2">
++        <Button variant="outline" size="sm" onClick={props.onRetry}>
++          <T>Try again</T>
++        </Button>
++        {props.secondary}
++      </div>
++    </Message>
++  );
++}
++
++function Loading({ label }: { readonly label: string }) {
++  return (
++    <div role="status" className="flex h-full items-center justify-center">
++      <Spinner size="sm" aria-label={label} />
++    </div>
++  );
++}
++
++function resolveInitialScope(
++  setup: CiWorkspaceSetup,
++  enabled: { readonly github: boolean; readonly azure: boolean },
++): CiScope | null {
++  if (enabled.github && setup.recommendedProvider === "github") {
++    return { provider: "github", repo: setup.githubRepo };
++  }
++  if (
++    enabled.azure &&
++    setup.recommendedProvider === "azure" &&
++    setup.azureDefaultOrg !== null &&
++    setup.azureDefaultProject !== null
++  ) {
++    return {
++      provider: "azure",
++      org: setup.azureDefaultOrg,
++      project: setup.azureDefaultProject,
++    };
++  }
++  if (enabled.github && setup.githubRepo !== null) {
++    return { provider: "github", repo: setup.githubRepo };
++  }
++  if (enabled.azure && setup.azureDefaultOrg !== null && setup.azureDefaultProject !== null) {
++    return {
++      provider: "azure",
++      org: setup.azureDefaultOrg,
++      project: setup.azureDefaultProject,
++    };
++  }
++  return null;
++}
++
++function activeWorkspaceRepo(
++  setup: CiWorkspaceSetup | null,
++  scope: CiScope | null,
++): CiWorkspaceRepo | null {
++  if (!setup || setup.repos.length === 0) return null;
++  if (scope?.provider === "github" && scope.repo) {
++    return (
++      setup.repos.find((repo) => repo.githubRepo === scope.repo) ??
++      setup.repos.find((repo) => repo.githubRepo !== null) ??
++      setup.repos[0] ??
++      null
++    );
++  }
++  if (scope?.provider === "azure") {
++    return setup.repos.find((repo) => repo.hasAzurePipelines) ?? setup.repos[0] ?? null;
++  }
++  return setup.repos[0] ?? null;
++}
++
++export function CiPanel(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly workspaceRoot: string | undefined;
++  readonly visible: boolean;
++  readonly onAddToChat: (selection: TerminalContextSelection) => void;
++}) {
++  const { threadRef } = props;
++  const gt = useGT();
++  const canRead = useEnvironmentScope(threadRef.environmentId, AuthTerminalReadScope);
++  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
++  const allowed = canRead && canOperate;
++  const active = props.visible && allowed;
++  const root = props.workspaceRoot ?? "";
++  const thread = useThreadShell(threadRef);
++  const projectId = thread?.projectId ?? root;
++  const offeredProviders = useEnvironmentSettings(
++    threadRef.environmentId,
++    (settings) => settings.offeredSourceControlProviders,
++  );
++  const githubSettings = useEnvironmentSettings(threadRef.environmentId, (settings) =>
++    readHostCredentialSettings(settings, "github"),
++  );
++  const githubHostChoice = githubSettings.hosts["github.com"];
++  const githubEnabled = offeredProviders?.github !== false && githubHostChoice?.enabled !== false;
++  const azureEnabled = offeredProviders?.["azure-devops"] !== false;
++
++  const [remembered, setRemembered] = useLocalStorage(
++    `facelift:ci:${threadRef.environmentId}:${projectId}`,
++    null,
++    RememberedCiScope,
++  );
++  // "find" asks Azure DevOps first and shows the form only when that doesn't settle it.
++  const [configuringAzure, setConfiguringAzure] = useState<false | "find" | "form">(false);
++  const [workflowFilter, setWorkflowFilter] = useState<string | null>(null);
++
++  const detect = useCiDetect(threadRef, root, active);
++  const setup = detect.answer !== null && "value" in detect.answer ? detect.answer.value : null;
++  const validRemembered =
++    remembered?.provider === "github" &&
++    (!githubEnabled ||
++      (remembered.repo !== null &&
++        setup !== null &&
++        setup.repos.length > 0 &&
++        !setup.repos.some((r) => r.githubRepo === remembered.repo)))
++      ? null
++      : remembered?.provider === "azure" && !azureEnabled
++        ? null
++        : remembered;
++  const githubSlugs = setup?.repos.flatMap((repo) => repo.githubRepo ?? []) ?? [];
++  const findingAzure =
++    azureEnabled &&
++    setup !== null &&
++    setup.hasAz &&
++    githubSlugs.length > 0 &&
++    (configuringAzure === "find" ||
++      (configuringAzure === false &&
++        validRemembered === null &&
++        setup.recommendedProvider === "azure" &&
++        (setup.azureDefaultOrg === null || setup.azureDefaultProject === null)));
++  const azureLookup = useAzurePipelineLookup(
++    threadRef,
++    githubSlugs,
++    active && findingAzure,
++    (match) => {
++      setConfiguringAzure(false);
++      setRemembered({ provider: "azure", ...match });
++    },
++  );
++  const baseScope: CiScope | null =
++    configuringAzure || findingAzure
++      ? null
++      : (validRemembered ??
++        (setup
++          ? resolveInitialScope(setup, { github: githubEnabled, azure: azureEnabled })
++          : null));
++  const activeRepo = activeWorkspaceRepo(setup, baseScope);
++  const resolvedGithubAccount =
++    baseScope?.provider === "github"
++      ? (hostAccountsFor(githubHostChoice, baseScope.repo ?? activeRepo?.githubRepo)[0] ?? null)
++      : null;
++  const effectiveScope: CiScope | null =
++    baseScope?.provider === "github" ? { ...baseScope, account: resolvedGithubAccount } : baseScope;
++  const effectiveRoot = activeRepo?.path || root;
++
++  const ci = useCiRuns(threadRef, effectiveRoot, effectiveScope, active && effectiveScope !== null);
++  const openInTerminal = useOpenInTerminal(threadRef);
++  const openLink = useOpenLink(threadRef);
++
++  const selectGithub = (repo: string | null) => {
++    setWorkflowFilter(null);
++    setConfiguringAzure(false);
++    setRemembered({ provider: "github", repo });
++  };
++
++  const selectAzure = () => {
++    setWorkflowFilter(null);
++    if (remembered?.provider === "azure") {
++      setConfiguringAzure(false);
++      return;
++    }
++    if (setup?.azureDefaultOrg && setup.azureDefaultProject) {
++      setConfiguringAzure(false);
++      setRemembered({
++        provider: "azure",
++        org: setup.azureDefaultOrg,
++        project: setup.azureDefaultProject,
++      });
++      return;
++    }
++    setConfiguringAzure("find");
++  };
++
++  if (!allowed) {
++    return (
++      <Message
++        title={gt`No access to CI`}
++        detail={gt`This needs permission to use terminals on this machine.`}
++      />
++    );
++  }
++  if (detect.answer === null) return <Loading label={gt`Checking workspace CI`} />;
++  if ("problem" in detect.answer) {
++    return <Problem problem={detect.answer.problem} onRetry={detect.retry} />;
++  }
++  const detected = detect.answer.value;
++
++  if (!githubEnabled && !azureEnabled) {
++    return (
++      <Message
++        title={gt`CI providers are turned off`}
++        detail={gt`Enable GitHub or Azure DevOps in Settings → Source control & issues.`}
++      />
++    );
++  }
++  if (configuringAzure || effectiveScope === null) {
++    if (!azureEnabled) {
++      return (
++        <Message
++          title={gt`No GitHub repository found`}
++          detail={gt`Azure DevOps is turned off in Settings → Source control & issues.`}
++        />
++      );
++    }
++    if (findingAzure && azureLookup === null) {
++      return <Loading label={gt`Finding Azure pipelines`} />;
++    }
++    return (
++      <ScrollArea scrollFade className="h-full">
++        <AzurePipelineSetup
++          lookup={azureLookup}
++          threadRef={threadRef}
++          setup={detected}
++          initialOrg={remembered?.provider === "azure" ? remembered.org : ""}
++          initialProject={remembered?.provider === "azure" ? remembered.project : ""}
++          canUseGithub={githubEnabled && (detected.githubRepo !== null || detected.hasGh)}
++          onPick={(nextScope) => {
++            setConfiguringAzure(false);
++            setWorkflowFilter(null);
++            setRemembered(nextScope);
++          }}
++          onUseGithub={() => selectGithub(detected.githubRepo)}
++        />
++      </ScrollArea>
++    );
++  }
++
++  const allRuns = ci.answer !== null && "value" in ci.answer ? ci.answer.value : [];
++  const workflows = workflowNames(allRuns);
++  const currentBranch = activeRepo?.branch ?? thread?.branch ?? detected.branch;
++
++  return (
++    <div className="flex h-full min-h-0 flex-col">
++      <CiScopeBar
++        scope={effectiveScope}
++        repos={detected.repos}
++        githubEnabled={githubEnabled}
++        azureEnabled={azureEnabled}
++        workflows={workflows}
++        workflowFilter={workflowFilter}
++        refreshing={ci.refreshing}
++        onSelectGithub={selectGithub}
++        onSelectAzure={selectAzure}
++        onConfigureAzure={() => setConfiguringAzure("form")}
++        onWorkflowFilterChange={setWorkflowFilter}
++        onRefresh={ci.refresh}
++      />
++      <div className="flex min-h-0 flex-1 flex-col">
++        {ci.answer === null ? (
++          <Loading label={gt`Loading CI runs`} />
++        ) : "problem" in ci.answer ? (
++          <Problem
++            problem={ci.answer.problem}
++            onRetry={ci.refresh}
++            secondary={
++              effectiveScope.provider === "azure" ? (
++                <Button variant="ghost" size="sm" onClick={() => setConfiguringAzure("form")}>
++                  <T>Change project</T>
++                </Button>
++              ) : null
++            }
++          />
++        ) : (
++          <CiRunsList
++            key={JSON.stringify(effectiveScope)}
++            runs={allRuns}
++            workflowFilter={workflowFilter}
++            currentBranch={currentBranch}
++            // One Azure project can build several of this workspace's repositories.
++            repoName={
++              effectiveScope.provider === "azure" && detected.repos.length > 1
++                ? null
++                : (activeRepo?.name ?? detected.repoName)
++            }
++            tools={{
++              threadRef,
++              root: effectiveRoot,
++              scope: effectiveScope,
++              pending: ci.pending,
++              openInTerminal,
++              openLink,
++              runAction: ci.runAction,
++              readReport: ci.readReport,
++              onAddToChat: props.onAddToChat,
++            }}
++          />
++        )}
++      </div>
++    </div>
++  );
++}
++
++const isFailedRun = (run: CiRun) => run.level === "failed";
++
++function CiRunsList(props: {
++  readonly runs: ReadonlyArray<CiRun>;
++  readonly workflowFilter: string | null;
++  readonly currentBranch: string | null;
++  readonly repoName: string | null;
++  readonly tools: CiRowTools;
++}) {
++  const gt = useGT();
++  const [showOther, setShowOther] = useState(false);
++  const filtered = props.workflowFilter
++    ? props.runs.filter((run) => run.workflow === props.workflowFilter)
++    : props.runs;
++  const { thisBranch, otherBranches } = groupRuns(filtered, props.currentBranch, props.repoName);
++  const otherFailed = otherBranches.filter(isFailedRun).length;
++  const totalFailed = filtered.filter(isFailedRun).length;
++  const totalRunning = filtered.filter(
++    (run) => run.level === "running" || run.level === "queued",
++  ).length;
++
++  if (filtered.length === 0) {
++    return (
++      <Message
++        title={gt`No pipeline runs`}
++        detail={
++          props.tools.scope.provider === "github"
++            ? gt`GitHub Actions runs for this repository show up here.`
++            : gt`Runs in this Azure DevOps project show up here.`
++        }
++      />
++    );
++  }
++
++  return (
++    <>
++      <ScrollArea scrollFade className="min-h-0 flex-1">
++        <div className="flex flex-col p-1.5">
++          {props.currentBranch ? (
++            <>
++              <h2 className={GROUP_LABEL_CLASS}>
++                <T>This branch</T>{" "}
++                <span dir="ltr" className="font-normal text-muted-foreground/70">
++                  ({props.currentBranch})
++                </span>
++              </h2>
++              {thisBranch.length === 0 ? (
++                <p className="px-2 pb-1 text-xs text-muted-foreground/70">
++                  <T>No runs on this branch yet.</T>
++                </p>
++              ) : (
++                <ul>
++                  {thisBranch.map((run) => (
++                    <CiRunRow key={run.id} run={run} showBranch={false} tools={props.tools} />
++                  ))}
++                </ul>
++              )}
++
++              {otherBranches.length > 0 ? (
++                <div className={NEXT_GROUP_CLASS}>
++                  <CollapsibleSectionHeader
++                    variant="panel"
++                    expanded={showOther}
++                    onClick={() => setShowOther((shown) => !shown)}
++                    accessory={
++                      <span className="flex items-center gap-1.5 tabular-nums">
++                        {otherFailed > 0 ? (
++                          <SectionHeaderStatus>
++                            {gt`${{ count: otherFailed }} failing`}
++                          </SectionHeaderStatus>
++                        ) : null}
++                        <span className="text-2xs text-muted-foreground">
++                          {otherBranches.length}
++                        </span>
++                      </span>
++                    }
++                  >
++                    <T>Other branches</T>
++                  </CollapsibleSectionHeader>
++                  {showOther ? (
++                    <ul>
++                      {otherBranches.map((run) => (
++                        <CiRunRow key={run.id} run={run} showBranch={true} tools={props.tools} />
++                      ))}
++                    </ul>
++                  ) : null}
++                </div>
++              ) : null}
++            </>
++          ) : (
++            <ul>
++              {otherBranches.map((run) => (
++                <CiRunRow key={run.id} run={run} showBranch={true} tools={props.tools} />
++              ))}
++            </ul>
++          )}
++        </div>
++      </ScrollArea>
++
++      <DockerFooter>
++        <span>
++          {gt`${plural({ count: filtered.length }, { one: part`${{ count: filtered.length }} run`, other: part`${{ count: filtered.length }} runs` })}`}
++        </span>
++        {totalRunning > 0 ? <span>{gt`${{ count: totalRunning }} running`}</span> : null}
++        {totalFailed > 0 ? (
++          <span className="text-destructive">{gt`${{ count: totalFailed }} failing`}</span>
++        ) : null}
++      </DockerFooter>
++    </>
++  );
++}
+diff --git a/apps/web/src/components/ci/CiRows.tsx b/apps/web/src/components/ci/CiRows.tsx
+new file mode 100644
+index 00000000..d832584b
+--- /dev/null
++++ b/apps/web/src/components/ci/CiRows.tsx
+@@ -0,0 +1,375 @@
++import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { textDirection } from "@t3tools/shared/textDirection";
++import { T, useGT, useMessages } from "gt-react";
++import {
++  CircleDashedIcon,
++  CircleIcon,
++  CircleSlashIcon,
++  CopyIcon,
++  ExternalLinkIcon,
++  LoaderCircleIcon,
++  MessageSquarePlusIcon,
++  RotateCwIcon,
++  ScrollTextIcon,
++  SquareIcon,
++  TriangleAlertIcon,
++} from "lucide-react";
++import { useState } from "react";
++
++import { requestConfirmDialog } from "../../confirmDialog";
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import type { TerminalContextSelection } from "../../lib/terminalContext";
++import { cn } from "../../lib/utils";
++import { DockerRow, RowActionButton } from "../docker/DockerRows";
++import { InlineButton } from "../ui/button";
++import { MenuItem, MenuSeparator } from "../ui/menu";
++import { Spinner } from "../ui/spinner";
++import { type CiActionKind, type CiScope, terminalLogsCommand } from "./ciCommands";
++import { type CiJob, type CiLevel, type CiRun, formatDurationCompact } from "./ciState";
++import { useCiRunDetail } from "./useCi";
++import { useCiProblemText } from "./useCiProblemText";
++
++export interface CiRowTools {
++  readonly threadRef: ScopedThreadRef;
++  readonly root: string;
++  readonly scope: CiScope;
++  readonly pending: ReadonlyMap<string, CiActionKind>;
++  readonly openInTerminal: (command: string | null) => void;
++  readonly openLink: (url: string) => Promise<void>;
++  readonly runAction: (run: CiRun, action: CiActionKind) => Promise<void>;
++  readonly readReport: (run: CiRun, jobs: ReadonlyArray<CiJob> | null) => Promise<string | null>;
++  readonly onAddToChat: (selection: TerminalContextSelection) => void;
++}
++
++/** Shape + color encode run and job state, matching Docker and Kubernetes rows. */
++function CiLevelIcon({ level, busy }: { level: CiLevel; busy?: boolean }) {
++  if (busy) return <Spinner size="xs" />;
++  if (level === "failed") {
++    return <TriangleAlertIcon aria-hidden className="size-3.5 text-destructive" />;
++  }
++  if (level === "warning") {
++    return <CircleDashedIcon aria-hidden className="size-3.5 text-warning-foreground" />;
++  }
++  if (level === "running" || level === "queued") {
++    return <LoaderCircleIcon aria-hidden className="size-3.5 text-muted-foreground" />;
++  }
++  if (level === "cancelled") {
++    return <CircleSlashIcon aria-hidden className="size-3.5 text-muted-foreground" />;
++  }
++  return <CircleIcon aria-hidden className="size-2.5 fill-current text-success" />;
++}
++
++function RunDetails(props: {
++  readonly run: CiRun;
++  readonly tools: CiRowTools;
++  readonly addingToChat: boolean;
++  readonly onAddToChat: (jobs: ReadonlyArray<CiJob>) => void;
++}) {
++  const { run, tools } = props;
++  const gt = useGT();
++  const problemText = useCiProblemText();
++  const detail = useCiRunDetail(tools.threadRef, tools.root, tools.scope, run.id);
++
++  if (detail === null) {
++    return (
++      <div className="flex items-center gap-2 pt-0.5 pr-2 pb-2 pl-8">
++        <Spinner size="xs" />
++        <span className="text-2xs text-muted-foreground">
++          <T>Loading jobs…</T>
++        </span>
++      </div>
++    );
++  }
++  if ("problem" in detail) {
++    return (
++      <div className="pt-0.5 pr-2 pb-2 pl-8 text-2xs text-muted-foreground">
++        {problemText(detail.problem).title}
++      </div>
++    );
++  }
++
++  const jobs = detail.value;
++  const firstFailedLogId =
++    jobs.find((job) => (job.level === "failed" || job.level === "warning") && job.logId)?.logId ??
++    jobs.find((job) => job.logId)?.logId ??
++    null;
++  const logsCmd = terminalLogsCommand({
++    scope: tools.scope,
++    runId: run.id,
++    mode: run.level === "failed" ? "failed-logs" : "logs",
++    logId: firstFailedLogId,
++  });
++
++  return (
++    <div className="flex flex-col gap-1.5 pt-0.5 pr-2 pb-2 pl-8 select-text">
++      {run.title && run.title !== run.workflow ? (
++        <p dir={textDirection(run.title)} className="text-2xs wrap-anywhere text-muted-foreground">
++          {run.title}
++        </p>
++      ) : null}
++
++      {jobs.length === 0 ? (
++        <p className="text-2xs text-muted-foreground">
++          <T>No job details reported.</T>
++        </p>
++      ) : (
++        <ul className="flex flex-col gap-1">
++          {jobs.slice(0, 12).map((job) => (
++            <li key={job.id} className="flex flex-col gap-0.5">
++              <div className="flex items-center gap-1.5 text-xs">
++                <span className="flex size-3.5 shrink-0 items-center justify-center">
++                  <CiLevelIcon level={job.level} />
++                </span>
++                <span
++                  dir={textDirection(job.name)}
++                  className={cn("min-w-0 truncate", job.level === "failed" && "text-destructive")}
++                >
++                  {job.name}
++                </span>
++                {job.failedStep ? (
++                  <span className="min-w-0 truncate text-2xs text-muted-foreground">
++                    · {job.failedStep}
++                  </span>
++                ) : null}
++                {job.durationSeconds !== null ? (
++                  <span className="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
++                    {formatDurationCompact(job.durationSeconds)}
++                  </span>
++                ) : null}
++              </div>
++              {job.errorLines.map((err) => (
++                <p
++                  key={err}
++                  dir="ltr"
++                  className="pl-5 font-mono text-2xs wrap-anywhere text-destructive"
++                >
++                  {err}
++                </p>
++              ))}
++            </li>
++          ))}
++        </ul>
++      )}
++
++      <div className="flex flex-wrap items-center gap-3 pt-0.5 text-2xs text-muted-foreground">
++        {run.level === "failed" || run.level === "warning" ? (
++          <InlineButton disabled={props.addingToChat} onClick={() => props.onAddToChat(jobs)}>
++            {props.addingToChat ? gt`Reading logs…` : gt`Add to chat`}
++          </InlineButton>
++        ) : null}
++        {logsCmd ? (
++          <InlineButton onClick={() => tools.openInTerminal(logsCmd)}>
++            <T>Logs</T>
++          </InlineButton>
++        ) : null}
++        {run.url ? (
++          <InlineButton onClick={() => void tools.openLink(run.url!)}>
++            <T>Open in browser</T>
++          </InlineButton>
++        ) : null}
++      </div>
++    </div>
++  );
++}
++
++export function CiRunRow(props: {
++  readonly run: CiRun;
++  readonly showBranch: boolean;
++  readonly tools: CiRowTools;
++}) {
++  const { run, tools } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const { copyToClipboard } = useCopyToClipboard();
++  const [open, setOpen] = useState(false);
++  const [readingReport, setReadingReport] = useState(false);
++
++  const pendingAction = tools.pending.get(run.id);
++  const busy = pendingAction !== undefined;
++  const isActive = run.level === "running" || run.level === "queued";
++  const isProblem = run.level === "failed" || run.level === "warning";
++
++  const relativeWhen = run.createdAt ? formatRelativeTimeLabel(run.createdAt, m) : "";
++  const duration = formatDurationCompact(run.durationSeconds);
++
++  const statusText = pendingAction
++    ? pendingAction === "cancel"
++      ? gt`Cancelling…`
++      : gt`Starting…`
++    : run.level === "running"
++      ? gt`Running`
++      : run.level === "queued"
++        ? gt`Queued`
++        : run.level === "cancelled"
++          ? gt`Cancelled`
++          : [duration, relativeWhen].filter(Boolean).join(" · ");
++
++  const addToChat = async (jobs: ReadonlyArray<CiJob> | null) => {
++    if (readingReport) return;
++    setReadingReport(true);
++    const text = await tools.readReport(run, jobs);
++    setReadingReport(false);
++    if (!text) return;
++    tools.onAddToChat({
++      terminalId: `ci-${run.provider}-${run.id}`,
++      terminalLabel: `${run.workflow} ${run.number}`,
++      lineStart: 1,
++      lineEnd: text.split("\n").length,
++      text,
++    });
++  };
++
++  const confirmCancel = async () => {
++    const message = gt`Cancel ${{ workflow: run.workflow }} ${{ number: run.number }}? This stops the running workflow on ${{ branch: run.branch || run.provider }}.`;
++    if (await requestConfirmDialog(message, { variant: "destructive" })) {
++      void tools.runAction(run, "cancel");
++    }
++  };
++
++  const watchCmd =
++    run.provider === "github" && isActive
++      ? terminalLogsCommand({ scope: tools.scope, runId: run.id, mode: "watch" })
++      : null;
++  const failedLogsCmd =
++    run.provider === "github"
++      ? terminalLogsCommand({
++          scope: tools.scope,
++          runId: run.id,
++          mode: isProblem ? "failed-logs" : "logs",
++        })
++      : null;
++  const canRerun = run.provider === "github" || run.definitionId !== null;
++
++  return (
++    <li>
++      <DockerRow
++        icon={<CiLevelIcon level={run.level} busy={busy} />}
++        title={run.workflow}
++        expanded={open}
++        onClick={() => setOpen((shown) => !shown)}
++        beside={<span>{run.number}</span>}
++        meta={
++          isProblem || props.showBranch ? (
++            <span className="truncate">
++              {props.showBranch && run.branch ? <bdi dir="ltr">{run.branch}</bdi> : null}
++              {props.showBranch && run.branch && isProblem ? " · " : null}
++              {run.level === "failed" ? (
++                <span className="text-destructive">
++                  <T>Failed</T>
++                </span>
++              ) : run.level === "warning" ? (
++                <span className="text-warning-foreground">
++                  <T>Partially succeeded</T>
++                </span>
++              ) : null}
++              {!open && run.title && run.title !== run.workflow ? (
++                <>
++                  {" · "}
++                  <bdi dir={textDirection(run.title)}>{run.title}</bdi>
++                </>
++              ) : null}
++            </span>
++          ) : null
++        }
++        status={statusText ? <span className="whitespace-nowrap">{statusText}</span> : null}
++        actions={
++          isProblem ? (
++            <RowActionButton
++              label={gt`Add ${{ workflow: run.workflow }} failure to chat`}
++              tooltip={gt`Add to chat`}
++              disabled={readingReport}
++              onClick={() => void addToChat(null)}
++            >
++              {readingReport ? (
++                <Spinner size="xs" />
++              ) : (
++                <MessageSquarePlusIcon aria-hidden className="size-3.5" />
++              )}
++            </RowActionButton>
++          ) : watchCmd ? (
++            <RowActionButton
++              label={gt`Watch ${{ workflow: run.workflow }}`}
++              tooltip={gt`Watch in terminal`}
++              disabled={false}
++              onClick={() => tools.openInTerminal(watchCmd)}
++            >
++              <ScrollTextIcon aria-hidden className="size-3.5" />
++            </RowActionButton>
++          ) : canRerun && !isActive ? (
++            <RowActionButton
++              label={gt`Rerun ${{ workflow: run.workflow }}`}
++              tooltip={run.provider === "github" ? gt`Rerun` : gt`Queue pipeline`}
++              disabled={busy}
++              onClick={() => void tools.runAction(run, "rerun")}
++            >
++              <RotateCwIcon aria-hidden className="size-3.5" />
++            </RowActionButton>
++          ) : null
++        }
++        menuLabel={gt`More actions for ${{ title: `${run.workflow} ${run.number}` }}`}
++        menu={
++          <>
++            <MenuItem disabled={readingReport} onClick={() => void addToChat(null)}>
++              <MessageSquarePlusIcon aria-hidden />
++              <T>Add to chat</T>
++            </MenuItem>
++            {watchCmd ? (
++              <MenuItem onClick={() => tools.openInTerminal(watchCmd)}>
++                <ScrollTextIcon aria-hidden />
++                <T>Watch in terminal</T>
++              </MenuItem>
++            ) : failedLogsCmd ? (
++              <MenuItem onClick={() => tools.openInTerminal(failedLogsCmd)}>
++                <ScrollTextIcon aria-hidden />
++                {isProblem ? <T>Failed logs</T> : <T>Logs</T>}
++              </MenuItem>
++            ) : null}
++            {run.url ? (
++              <MenuItem onClick={() => void tools.openLink(run.url!)}>
++                <ExternalLinkIcon aria-hidden />
++                <T>Open in browser</T>
++              </MenuItem>
++            ) : null}
++            <MenuSeparator />
++            {isProblem && run.provider === "github" ? (
++              <MenuItem disabled={busy} onClick={() => void tools.runAction(run, "rerun-failed")}>
++                <RotateCwIcon aria-hidden />
++                <T>Rerun failed jobs</T>
++              </MenuItem>
++            ) : null}
++            {canRerun && !isActive ? (
++              <MenuItem disabled={busy} onClick={() => void tools.runAction(run, "rerun")}>
++                <RotateCwIcon aria-hidden />
++                {run.provider === "github" ? <T>Rerun all jobs</T> : <T>Run pipeline again</T>}
++              </MenuItem>
++            ) : null}
++            {isActive ? (
++              <MenuItem variant="destructive" disabled={busy} onClick={() => void confirmCancel()}>
++                <SquareIcon aria-hidden />
++                <T>Cancel run</T>
++              </MenuItem>
++            ) : null}
++            {run.url ? (
++              <>
++                <MenuSeparator />
++                <MenuItem onClick={() => copyToClipboard(run.url!, undefined)}>
++                  <CopyIcon aria-hidden />
++                  <T>Copy link</T>
++                </MenuItem>
++              </>
++            ) : null}
++          </>
++        }
++      />
++      {open ? (
++        <RunDetails
++          run={run}
++          tools={tools}
++          addingToChat={readingReport}
++          onAddToChat={(jobs) => void addToChat(jobs)}
++        />
++      ) : null}
++    </li>
++  );
++}
+diff --git a/apps/web/src/components/ci/CiScopeBar.tsx b/apps/web/src/components/ci/CiScopeBar.tsx
+new file mode 100644
+index 00000000..6047c74b
+--- /dev/null
++++ b/apps/web/src/components/ci/CiScopeBar.tsx
+@@ -0,0 +1,239 @@
++import { T, useGT } from "gt-react";
++import { ChevronsUpDownIcon, Settings2Icon } from "lucide-react";
++
++import { Button } from "../ui/button";
++import {
++  Combobox,
++  ComboboxEmpty,
++  ComboboxItem,
++  ComboboxList,
++  ComboboxPopup,
++  ComboboxSearchInput,
++  ComboboxTrigger,
++} from "../ui/combobox";
++import { RefreshIcon } from "../ui/refresh-icon";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import type { CiScope } from "./ciCommands";
++import type { CiWorkspaceRepo } from "./ciState";
++
++const ALL_WORKFLOWS = "*";
++
++function shortOrg(orgUrl: string): string {
++  return orgUrl.replace(/^https?:\/\/(?:dev\.azure\.com\/)?/i, "").replace(/\/+$/, "");
++}
++
++interface SourceChoice {
++  readonly key: string;
++  readonly title: string;
++  readonly detail: string;
++  readonly pick: () => void;
++}
++
++/** Provider/repository and workflow scope bar matching KubernetesScopeBar's ghost combobox chrome. */
++export function CiScopeBar(props: {
++  readonly scope: CiScope;
++  readonly repos: ReadonlyArray<CiWorkspaceRepo>;
++  readonly githubEnabled: boolean;
++  readonly azureEnabled: boolean;
++  readonly workflows: ReadonlyArray<string>;
++  readonly workflowFilter: string | null;
++  readonly refreshing: boolean;
++  readonly onSelectGithub: (repo: string | null) => void;
++  readonly onSelectAzure: () => void;
++  readonly onConfigureAzure: () => void;
++  readonly onWorkflowFilterChange: (workflow: string | null) => void;
++  readonly onRefresh: () => void;
++}) {
++  const { scope, repos, workflowFilter } = props;
++  const gt = useGT();
++
++  const githubRepos = repos.filter((repo) => repo.githubRepo !== null);
++  const multiGithub = githubRepos.length > 1;
++  const activeGithubRepo =
++    scope.provider === "github"
++      ? (githubRepos.find((r) => r.githubRepo === scope.repo) ?? githubRepos[0] ?? null)
++      : null;
++
++  const choices: Array<SourceChoice> = [];
++  if (props.githubEnabled || scope.provider === "github") {
++    if (multiGithub) {
++      for (const repo of githubRepos) {
++        choices.push({
++          key: `github:${repo.githubRepo}`,
++          title: repo.name || repo.githubRepo!,
++          detail: repo.branch
++            ? gt`GitHub Actions · ${{ branch: repo.branch }}`
++            : gt`GitHub Actions`,
++          pick: () => props.onSelectGithub(repo.githubRepo),
++        });
++      }
++    } else {
++      choices.push({
++        key: "github",
++        title: gt`GitHub Actions`,
++        detail: githubRepos[0]?.githubRepo ?? "",
++        pick: () => props.onSelectGithub(githubRepos[0]?.githubRepo ?? null),
++      });
++    }
++  }
++  if (props.azureEnabled || scope.provider === "azure") {
++    choices.push({
++      key: "azure",
++      title: gt`Azure Pipelines`,
++      detail: scope.provider === "azure" ? `${shortOrg(scope.org)} / ${scope.project}` : "",
++      pick: props.onSelectAzure,
++    });
++  }
++
++  const choiceByKey = new Map(choices.map((choice) => [choice.key, choice]));
++  const currentKey =
++    scope.provider === "azure"
++      ? "azure"
++      : multiGithub && activeGithubRepo?.githubRepo
++        ? `github:${activeGithubRepo.githubRepo}`
++        : "github";
++
++  const sourceLabel =
++    scope.provider === "azure"
++      ? `${shortOrg(scope.org)} / ${scope.project}`
++      : multiGithub && activeGithubRepo
++        ? activeGithubRepo.name || activeGithubRepo.githubRepo || gt`GitHub Actions`
++        : gt`GitHub Actions`;
++
++  const allLabel = gt`All workflows`;
++  const workflowItems = [
++    ALL_WORKFLOWS,
++    ...props.workflows,
++    ...(workflowFilter && !props.workflows.includes(workflowFilter) ? [workflowFilter] : []),
++  ];
++
++  return (
++    <header className="flex items-center gap-1 border-b border-border/60 px-1.5 py-1">
++      <Combobox
++        items={[...choiceByKey.keys()]}
++        itemToStringLabel={(key: string) => choiceByKey.get(key)?.title ?? key}
++        value={currentKey}
++        onValueChange={(key) => {
++          if (key !== null) choiceByKey.get(key)?.pick();
++        }}
++        // There is no search box here, and the default filter matches the label first selected.
++        filter={null}
++      >
++        <span className="flex min-w-0 shrink">
++          <ComboboxTrigger
++            aria-label={gt`CI source: ${{ source: sourceLabel }}`}
++            render={<Button variant="ghost" size="xs" className="max-w-full min-w-0" />}
++          >
++            <span dir="ltr" className="min-w-0 truncate">
++              {sourceLabel}
++            </span>
++            <ChevronsUpDownIcon aria-hidden />
++          </ComboboxTrigger>
++        </span>
++        <ComboboxPopup className="w-64">
++          <ComboboxList>
++            {(key: string) => {
++              const choice = choiceByKey.get(key);
++              if (!choice) return null;
++              return (
++                <ComboboxItem key={key} value={key}>
++                  <span className="flex min-w-0 flex-col">
++                    <span dir="ltr" className="truncate">
++                      {choice.title}
++                    </span>
++                    {choice.detail ? (
++                      <span dir="ltr" className="truncate text-xs text-muted-foreground">
++                        {choice.detail}
++                      </span>
++                    ) : null}
++                  </span>
++                </ComboboxItem>
++              );
++            }}
++          </ComboboxList>
++        </ComboboxPopup>
++      </Combobox>
++
++      {props.workflows.length > 0 ? (
++        <>
++          <span aria-hidden className="text-xs text-muted-foreground/60">
++            /
++          </span>
++          <Combobox
++            items={workflowItems}
++            itemToStringLabel={(item: string) => (item === ALL_WORKFLOWS ? allLabel : item)}
++            value={workflowFilter ?? ALL_WORKFLOWS}
++            onValueChange={(item) => {
++              if (item !== null) {
++                props.onWorkflowFilterChange(item === ALL_WORKFLOWS ? null : item);
++              }
++            }}
++            autoHighlight
++          >
++            <span className="flex max-w-[50%] min-w-0 shrink-0">
++              <ComboboxTrigger
++                aria-label={gt`Workflow: ${{ workflow: workflowFilter ?? allLabel }}`}
++                render={<Button variant="ghost" size="xs" className="max-w-full min-w-0" />}
++              >
++                <span
++                  dir={workflowFilter === null ? undefined : "auto"}
++                  className="min-w-0 truncate"
++                >
++                  {workflowFilter ?? allLabel}
++                </span>
++                <ChevronsUpDownIcon aria-hidden />
++              </ComboboxTrigger>
++            </span>
++            <ComboboxPopup className="w-64">
++              <ComboboxSearchInput placeholder={gt`Filter workflows`} />
++              <ComboboxEmpty>
++                <T>Nothing matches.</T>
++              </ComboboxEmpty>
++              <ComboboxList scrollAreaClassName="max-h-64">
++                {(item: string) => (
++                  <ComboboxItem key={item} value={item}>
++                    <span dir={item === ALL_WORKFLOWS ? undefined : "auto"} className="truncate">
++                      {item === ALL_WORKFLOWS ? allLabel : item}
++                    </span>
++                  </ComboboxItem>
++                )}
++              </ComboboxList>
++            </ComboboxPopup>
++          </Combobox>
++        </>
++      ) : null}
++
++      <span className="ml-auto flex shrink-0 items-center gap-0.5">
++        {scope.provider === "azure" ? (
++          <SharedTooltipTrigger
++            render={
++              <Button
++                variant="ghost"
++                size="icon-micro"
++                aria-label={gt`Change Azure DevOps project`}
++                onClick={props.onConfigureAzure}
++              >
++                <Settings2Icon aria-hidden className="size-3.5" />
++              </Button>
++            }
++            label={gt`Change Azure DevOps project`}
++          />
++        ) : null}
++        <SharedTooltipTrigger
++          render={
++            <Button
++              variant="ghost"
++              size="icon-micro"
++              aria-label={gt`Refresh`}
++              disabled={props.refreshing}
++              onClick={props.onRefresh}
++            >
++              <RefreshIcon refreshing={props.refreshing} />
++            </Button>
++          }
++          label={gt`Refresh`}
++        />
++      </span>
++    </header>
++  );
++}
+diff --git a/apps/web/src/components/ci/CiSetup.tsx b/apps/web/src/components/ci/CiSetup.tsx
+new file mode 100644
+index 00000000..839bf7ef
+--- /dev/null
++++ b/apps/web/src/components/ci/CiSetup.tsx
+@@ -0,0 +1,175 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { T, useGT } from "gt-react";
++import { useState } from "react";
++
++import { Button } from "../ui/button";
++import { Input } from "../ui/input";
++import { Label } from "../ui/label";
++import { Spinner } from "../ui/spinner";
++import { type CiScope, isSafeAzureProject, normalizeAzureOrgUrl } from "./ciCommands";
++import type { AzurePipelineLookup, CiWorkspaceSetup } from "./ciState";
++import { type CiAnswer, useAzureProjects } from "./useCi";
++import { useCiProblemText } from "./useCiProblemText";
++
++/** One-time per-project picker for Azure Pipelines org + project (or switching to GitHub). */
++export function AzurePipelineSetup(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly setup: CiWorkspaceSetup;
++  /** What asking Azure DevOps about this workspace's repositories gave, or null if not asked. */
++  readonly lookup: CiAnswer<AzurePipelineLookup> | null;
++  readonly initialOrg: string;
++  readonly initialProject: string;
++  readonly canUseGithub: boolean;
++  readonly onPick: (scope: CiScope) => void;
++  readonly onUseGithub: () => void;
++}) {
++  const gt = useGT();
++  const problemText = useCiProblemText();
++  const { lookup } = props;
++  const found = lookup !== null && "value" in lookup ? lookup.value : null;
++  const problem = lookup !== null && "problem" in lookup ? problemText(lookup.problem) : null;
++  const [org, setOrg] = useState(
++    props.initialOrg || props.setup.azureDefaultOrg || found?.orgs[0] || "",
++  );
++  const [project, setProject] = useState(
++    props.initialProject || props.setup.azureDefaultProject || "",
++  );
++  const azureProjects = useAzureProjects(props.threadRef);
++  const normalizedOrg = normalizeAzureOrgUrl(org);
++  const canSubmit = normalizedOrg !== null && isSafeAzureProject(project);
++
++  const submit = () => {
++    if (!normalizedOrg || !isSafeAzureProject(project)) return;
++    props.onPick({ provider: "azure", org: normalizedOrg, project: project.trim() });
++  };
++
++  return (
++    <div className="flex flex-col gap-3 p-3">
++      <div>
++        <h2 className="text-sm font-medium">
++          <T>Connect Azure Pipelines</T>
++        </h2>
++        <p className="mt-0.5 text-xs text-muted-foreground">
++          <T>Uses az pipelines on this machine. Your choice is remembered for this project.</T>
++        </p>
++      </div>
++
++      {problem ? (
++        <p className="text-xs wrap-anywhere text-destructive">
++          {[problem.title, problem.detail, problem.raw].filter(Boolean).join(" · ")}
++        </p>
++      ) : null}
++      {found?.matches.length === 0 ? (
++        <p className="text-xs text-muted-foreground">
++          <T>No Azure pipeline your account can see builds this workspace's repositories.</T>
++        </p>
++      ) : null}
++      {found && found.matches.length > 0 ? (
++        <div className="flex flex-col gap-1">
++          <p className="text-2xs font-medium text-muted-foreground">
++            <T>Projects that build this workspace</T>
++          </p>
++          <ul>
++            {found.matches.map((match) => (
++              <li key={`${match.org}/${match.project}`}>
++                <Button
++                  variant="ghost"
++                  size="sm"
++                  className="w-full justify-start"
++                  onClick={() => props.onPick({ provider: "azure", ...match })}
++                >
++                  <span dir="ltr" className="truncate">
++                    {match.project}
++                  </span>
++                </Button>
++              </li>
++            ))}
++          </ul>
++        </div>
++      ) : null}
++
++      <div className="flex flex-col gap-1.5">
++        <Label htmlFor="ci-azure-org">
++          <T>Organization URL or name</T>
++        </Label>
++        <div className="flex items-center gap-1.5">
++          <Input
++            id="ci-azure-org"
++            dir="ltr"
++            size="sm"
++            placeholder="https://dev.azure.com/my-org"
++            value={org}
++            onChange={(event) => setOrg(event.target.value)}
++          />
++          <Button
++            variant="outline"
++            size="sm"
++            disabled={normalizedOrg === null || azureProjects.loading}
++            onClick={() => void azureProjects.load(org)}
++          >
++            {azureProjects.loading ? <Spinner size="xs" /> : <T>List projects</T>}
++          </Button>
++        </div>
++      </div>
++
++      {azureProjects.error ? (
++        <p className="text-xs wrap-anywhere text-destructive">{azureProjects.error}</p>
++      ) : null}
++
++      {azureProjects.projects.length > 0 ? (
++        <div className="flex flex-col gap-1">
++          <p className="text-2xs font-medium text-muted-foreground">
++            <T>Projects</T>
++          </p>
++          <ul className="max-h-48 overflow-y-auto">
++            {azureProjects.projects.map((name) => (
++              <li key={name}>
++                <Button
++                  variant="ghost"
++                  size="sm"
++                  className="w-full justify-start"
++                  onClick={() => {
++                    if (!normalizedOrg) return;
++                    props.onPick({ provider: "azure", org: normalizedOrg, project: name });
++                  }}
++                >
++                  <span dir="ltr" className="truncate">
++                    {name}
++                  </span>
++                </Button>
++              </li>
++            ))}
++          </ul>
++        </div>
++      ) : null}
++
++      <div className="flex flex-col gap-1.5">
++        <label htmlFor="ci-azure-project" className="text-xs font-medium text-muted-foreground">
++          <T>Project name</T>
++        </label>
++        <Input
++          id="ci-azure-project"
++          dir="ltr"
++          size="sm"
++          placeholder={gt`Project name`}
++          value={project}
++          onChange={(event) => setProject(event.target.value)}
++          onKeyDown={(event) => {
++            if (event.key === "Enter" && canSubmit) submit();
++          }}
++        />
++      </div>
++
++      <div className="flex items-center gap-2 pt-1">
++        <Button size="sm" disabled={!canSubmit} onClick={submit}>
++          <T>Show runs</T>
++        </Button>
++        {props.canUseGithub ? (
++          <Button variant="ghost" size="sm" onClick={props.onUseGithub}>
++            <T>Use GitHub Actions instead</T>
++          </Button>
++        ) : null}
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/ci/ciCommands.test.ts b/apps/web/src/components/ci/ciCommands.test.ts
+new file mode 100644
+index 00000000..2a1de49d
+--- /dev/null
++++ b/apps/web/src/components/ci/ciCommands.test.ts
+@@ -0,0 +1,157 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  azureProjectsEnv,
++  failedLogsTailEnv,
++  findAzurePipelinesEnv,
++  listRunsEnv,
++  normalizeAzureOrgUrl,
++  runActionEnv,
++  runDetailEnv,
++  shellQuote,
++  terminalLogsCommand,
++} from "./ciCommands";
++
++describe("ciCommands", () => {
++  it("normalizes Azure DevOps organization URLs and rejects invalid values", () => {
++    expect(normalizeAzureOrgUrl("my-org")).toBe("https://dev.azure.com/my-org");
++    expect(normalizeAzureOrgUrl("https://dev.azure.com/my-org/")).toBe(
++      "https://dev.azure.com/my-org",
++    );
++    expect(normalizeAzureOrgUrl("myorg.visualstudio.com/")).toBe("https://myorg.visualstudio.com");
++    expect(normalizeAzureOrgUrl("javascript:alert(1)")).toBeNull();
++    expect(normalizeAzureOrgUrl("   ")).toBeNull();
++  });
++
++  it("rejects non-numeric run IDs and unsafe repo slugs", () => {
++    expect(listRunsEnv("/repo", { provider: "github", repo: "owner/repo;rm -rf /" })).toBeNull();
++    expect(
++      runDetailEnv("/repo", { provider: "github", repo: "owner/repo" }, "123;whoami"),
++    ).toBeNull();
++    expect(
++      terminalLogsCommand({
++        scope: { provider: "github", repo: "owner/repo" },
++        runId: "123$(id)",
++        mode: "failed-logs",
++      }),
++    ).toBeNull();
++  });
++
++  it("builds safe env-parameterized list and detail commands for GitHub and Azure", () => {
++    const ghList = listRunsEnv("/repo", { provider: "github", repo: "octo/app" });
++    expect(ghList?.FL_REPO).toBe("octo/app");
++    expect(ghList?.FL_CMD).toContain("gh run list");
++
++    const azList = listRunsEnv("/repo", {
++      provider: "azure",
++      org: "acme",
++      project: "Core Tools",
++    });
++    expect(azList?.FL_ORG).toBe("https://dev.azure.com/acme");
++    expect(azList?.FL_PROJECT).toBe("Core Tools");
++    expect(azList?.FL_CMD).toContain("az pipelines runs list");
++
++    const azDetail = runDetailEnv(
++      "/repo",
++      { provider: "azure", org: "https://dev.azure.com/acme", project: "Core Tools" },
++      "9012",
++    );
++    expect(azDetail?.FL_RUN_ID).toBe("9012");
++    expect(azDetail?.FL_CMD).toContain("--resource timeline");
++
++    expect(azureProjectsEnv("acme")?.FL_ORG).toBe("https://dev.azure.com/acme");
++  });
++
++  it("requires a numeric logId for Azure failed log tails", () => {
++    const scope = {
++      provider: "azure" as const,
++      org: "https://dev.azure.com/acme",
++      project: "App",
++    };
++    expect(failedLogsTailEnv("/repo", scope, "42", null)).toBeNull();
++    expect(failedLogsTailEnv("/repo", scope, "42", "abc")).toBeNull();
++    const ok = failedLogsTailEnv("/repo", scope, "42", "7");
++    expect(ok?.FL_LOG_ID).toBe("7");
++    expect(ok?.FL_CMD).toContain("--resource logs");
++    // az refuses to print a text/plain answer without --out-file.
++    expect(ok?.FL_CMD).not.toContain("text/plain");
++  });
++
++  it("looks up Azure pipelines only for safe repository slugs", () => {
++    expect(findAzurePipelinesEnv(["a/b; rm -rf /", "nope"])).toBeNull();
++    expect(findAzurePipelinesEnv(["org/api", "org/api", "org/web"])?.FL_REPOS).toBe(
++      "org/api org/web",
++    );
++  });
++
++  it("builds quoted terminal commands and action envs", () => {
++    expect(shellQuote("foo'bar")).toBe("'foo'\\''bar'");
++    expect(
++      terminalLogsCommand({
++        scope: { provider: "github", repo: "octo/app" },
++        runId: "1234567890",
++        mode: "watch",
++      }),
++    ).toBe("gh run watch 1234567890 -R 'octo/app'");
++
++    expect(
++      terminalLogsCommand({
++        scope: { provider: "azure", org: "acme", project: "My Project" },
++        runId: "42",
++        mode: "failed-logs",
++        logId: "9",
++      }),
++    ).toContain("project='My Project' buildId=42 logId=9");
++
++    const azQueue = runActionEnv({
++      root: "/repo",
++      scope: { provider: "azure", org: "acme", project: "App" },
++      action: "rerun",
++      runId: "42",
++      definitionId: "17",
++      branch: "main",
++    });
++    expect(azQueue?.FL_DEF_ID).toBe("17");
++    expect(azQueue?.FL_CMD).toContain("az pipelines build queue");
++    expect(
++      runActionEnv({
++        root: "/repo",
++        scope: { provider: "azure", org: "acme", project: "App" },
++        action: "rerun",
++        runId: "42",
++        definitionId: null,
++        branch: "main",
++      }),
++    ).toBeNull();
++  });
++
++  it("passes pinned GitHub account through env and terminal commands, rejecting unsafe logins", () => {
++    const pinned = listRunsEnv("/repo", {
++      provider: "github",
++      repo: "acme/shop-gitops",
++      account: "octo-work",
++    });
++    expect(pinned?.FL_GH_USER).toBe("octo-work");
++    expect(pinned?.FL_CMD).toContain("gh auth token --hostname github.com --user");
++
++    expect(
++      listRunsEnv("/repo", {
++        provider: "github",
++        repo: "acme/shop-gitops",
++        account: "bad;whoami",
++      }),
++    ).toBeNull();
++
++    expect(
++      terminalLogsCommand({
++        scope: {
++          provider: "github",
++          repo: "acme/shop-gitops",
++          account: "octo-work",
++        },
++        runId: "1234567891",
++        mode: "failed-logs",
++      }),
++    ).toContain("--user 'octo-work'");
++  });
++});
+diff --git a/apps/web/src/components/ci/ciCommands.ts b/apps/web/src/components/ci/ciCommands.ts
+new file mode 100644
+index 00000000..b1b3c5e4
+--- /dev/null
++++ b/apps/web/src/components/ci/ciCommands.ts
+@@ -0,0 +1,394 @@
++import { DOCKER_PATH } from "../docker/dockerContainers";
++
++export type CiProviderKind = "github" | "azure";
++
++export type CiScope =
++  | {
++      readonly provider: "github";
++      readonly repo: string | null;
++      readonly account?: string | null;
++    }
++  | { readonly provider: "azure"; readonly org: string; readonly project: string };
++
++export type CiActionKind = "rerun-failed" | "rerun" | "cancel";
++
++const CI_ENV_BASE: Record<string, string> = {
++  NO_COLOR: "1",
++  GH_NO_UPDATE_NOTIFIER: "1",
++  AZURE_CORE_ONLY_SHOW_ERRORS: "true",
++  AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no",
++};
++
++/** POSIX single-quote escaping for commands typed into an interactive terminal. */
++export function shellQuote(value: string): string {
++  return `'${value.replaceAll("'", "'\\''")}'`;
++}
++
++export const isNumericId = (value: string): boolean => /^\d+$/.test(value);
++
++export const isSafeRepoSlug = (value: string): boolean =>
++  /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(value);
++
++export const isSafeGithubAccount = (value: string): boolean =>
++  /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(value);
++
++export function normalizeAzureOrgUrl(raw: string): string | null {
++  const trimmed = raw.trim().replace(/\/+$/, "");
++  if (!trimmed) return null;
++  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
++    return null;
++  }
++  const withScheme = /^https?:\/\//i.test(trimmed)
++    ? trimmed
++    : /^[A-Za-z0-9._-]+$/.test(trimmed) && !trimmed.includes(".")
++      ? `https://dev.azure.com/${trimmed}`
++      : `https://${trimmed}`;
++  let parsed: URL;
++  try {
++    parsed = new URL(withScheme);
++  } catch {
++    return null;
++  }
++  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
++  if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
++  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
++}
++
++export const isSafeAzureProject = (value: string): boolean => {
++  const trimmed = value.trim();
++  return trimmed.length > 0 && trimmed.length <= 200 && !/[\r\n\0]/.test(trimmed);
++};
++
++/** Runs the command placed in `FL_CMD` by one of the `*Env` builders below. */
++export const RUN_ENV_COMMAND = `${DOCKER_PATH} eval "$FL_CMD"`;
++
++const DETECT_SCRIPT = [
++  "scan_repo() {",
++  '  _name="$1"; _dir="$2"',
++  '  printf "REPO\\t%s\\t%s\\n" "$_name" "$_dir"',
++  '  printf "BRANCH\\t%s\\n" "$(git -C "$_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"',
++  '  git -C "$_dir" remote -v 2>/dev/null | awk \'$3=="(fetch)" {print "REMOTE\\t" $1 "\\t" $2}\'',
++  '  if [ -d "$_dir/.github/workflows" ]; then printf "FILE\\tgithub\\n"; fi',
++  '  for _f in azure-pipelines.yml azure-pipelines.yaml .azure-pipelines.yml .azure-pipelines.yaml; do if [ -f "$_dir/$_f" ]; then printf "FILE\\tazure\\n"; break; fi; done',
++  "}",
++  'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then',
++  '  if git -C "$FL_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then',
++  '    scan_repo "" "$FL_ROOT"',
++  "  else",
++  "    _found=0",
++  '    for _d in "$FL_ROOT"/*; do',
++  '      if [ -d "$_d" ] && [ -e "$_d/.git" ]; then',
++  "        _found=1",
++  '        scan_repo "$(basename "$_d")" "$_d"',
++  "      fi",
++  "    done",
++  '    if [ "$_found" = "0" ]; then scan_repo "" "$FL_ROOT"; fi',
++  "  fi",
++  "fi",
++  'if command -v gh >/dev/null 2>&1; then printf "CLI\\tgh\\n"; fi',
++  'if command -v az >/dev/null 2>&1; then printf "CLI\\taz\\n"; fi',
++  'if command -v az >/dev/null 2>&1; then az devops configure --list 2>/dev/null | awk -F= \'/^[[:space:]]*(organization|project)[[:space:]]*=/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print "AZCFG\\t" $1 "\\t" $2}\'; fi',
++].join("\n");
++
++export function detectEnv(root: string): Record<string, string> {
++  return {
++    ...CI_ENV_BASE,
++    FL_ROOT: root,
++    FL_CMD: DETECT_SCRIPT,
++  };
++}
++
++/** Resolves a pinned gh login from Settings without printing the token or mutating gh auth switch. */
++const GH_AUTH_PREFIX = [
++  'if [ -n "$FL_GH_USER" ]; then',
++  '  _fl_tok=$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com --user "$FL_GH_USER" 2>/dev/null || true)',
++  '  if [ -n "$_fl_tok" ]; then GH_TOKEN="$_fl_tok"; export GH_TOKEN; fi',
++  "  unset _fl_tok",
++  "fi",
++].join("\n");
++
++const GH_LIST_FIELDS =
++  "databaseId,workflowName,displayTitle,headBranch,event,status,conclusion,createdAt,updatedAt,url,number";
++
++const GH_LIST_SCRIPT = [
++  GH_AUTH_PREFIX,
++  'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++  'if [ -n "$FL_REPO" ]; then gh run list -R "$FL_REPO" --limit 30 --json ' + GH_LIST_FIELDS,
++  "else gh run list --limit 30 --json " + GH_LIST_FIELDS,
++  "fi",
++].join("\n");
++
++const AZ_LIST_SCRIPT =
++  'az pipelines runs list --org "$FL_ORG" --project "$FL_PROJECT" --top 30 --only-show-errors -o json';
++
++function githubAccountEnv(account: string | null | undefined): string | null {
++  if (!account) return "";
++  return isSafeGithubAccount(account) ? account : null;
++}
++
++export function listRunsEnv(root: string, scope: CiScope): Record<string, string> | null {
++  if (scope.provider === "github") {
++    if (scope.repo !== null && !isSafeRepoSlug(scope.repo)) return null;
++    const ghUser = githubAccountEnv(scope.account);
++    if (ghUser === null) return null;
++    return {
++      ...CI_ENV_BASE,
++      FL_ROOT: root,
++      FL_REPO: scope.repo ?? "",
++      FL_GH_USER: ghUser,
++      FL_CMD: GH_LIST_SCRIPT,
++    };
++  }
++  const org = normalizeAzureOrgUrl(scope.org);
++  if (!org || !isSafeAzureProject(scope.project)) return null;
++  return {
++    ...CI_ENV_BASE,
++    FL_ORG: org,
++    FL_PROJECT: scope.project.trim(),
++    FL_CMD: AZ_LIST_SCRIPT,
++  };
++}
++
++const GH_DETAIL_FIELDS =
++  "jobs,workflowName,displayTitle,headBranch,status,conclusion,createdAt,updatedAt,url,number";
++
++const GH_DETAIL_SCRIPT = [
++  GH_AUTH_PREFIX,
++  'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++  'if [ -n "$FL_REPO" ]; then gh run view "$FL_RUN_ID" -R "$FL_REPO" --json ' + GH_DETAIL_FIELDS,
++  'else gh run view "$FL_RUN_ID" --json ' + GH_DETAIL_FIELDS,
++  "fi",
++].join("\n");
++
++const AZ_DETAIL_SCRIPT =
++  'az devops invoke --area build --resource timeline --route-parameters project="$FL_PROJECT" buildId="$FL_RUN_ID" --org "$FL_ORG" --api-version 7.1 --only-show-errors -o json';
++
++export function runDetailEnv(
++  root: string,
++  scope: CiScope,
++  runId: string,
++): Record<string, string> | null {
++  if (!isNumericId(runId)) return null;
++  if (scope.provider === "github") {
++    if (scope.repo !== null && !isSafeRepoSlug(scope.repo)) return null;
++    const ghUser = githubAccountEnv(scope.account);
++    if (ghUser === null) return null;
++    return {
++      ...CI_ENV_BASE,
++      FL_ROOT: root,
++      FL_REPO: scope.repo ?? "",
++      FL_GH_USER: ghUser,
++      FL_RUN_ID: runId,
++      FL_CMD: GH_DETAIL_SCRIPT,
++    };
++  }
++  const org = normalizeAzureOrgUrl(scope.org);
++  if (!org || !isSafeAzureProject(scope.project)) return null;
++  return {
++    ...CI_ENV_BASE,
++    FL_ORG: org,
++    FL_PROJECT: scope.project.trim(),
++    FL_RUN_ID: runId,
++    FL_CMD: AZ_DETAIL_SCRIPT,
++  };
++}
++
++const GH_FAILED_LOGS_SCRIPT = [
++  GH_AUTH_PREFIX,
++  'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++  'if [ -n "$FL_REPO" ]; then gh run view "$FL_RUN_ID" -R "$FL_REPO" --log-failed | tail -n 60',
++  'else gh run view "$FL_RUN_ID" --log-failed | tail -n 60',
++  "fi",
++].join("\n");
++
++const AZ_FAILED_LOGS_SCRIPT =
++  'az devops invoke --area build --resource logs --route-parameters project="$FL_PROJECT" buildId="$FL_RUN_ID" logId="$FL_LOG_ID" --org "$FL_ORG" --api-version 7.1 --query value -o tsv --only-show-errors | tail -n 60';
++
++export function failedLogsTailEnv(
++  root: string,
++  scope: CiScope,
++  runId: string,
++  logId: string | null,
++): Record<string, string> | null {
++  if (!isNumericId(runId)) return null;
++  if (scope.provider === "github") {
++    if (scope.repo !== null && !isSafeRepoSlug(scope.repo)) return null;
++    const ghUser = githubAccountEnv(scope.account);
++    if (ghUser === null) return null;
++    return {
++      ...CI_ENV_BASE,
++      FL_ROOT: root,
++      FL_REPO: scope.repo ?? "",
++      FL_GH_USER: ghUser,
++      FL_RUN_ID: runId,
++      FL_CMD: GH_FAILED_LOGS_SCRIPT,
++    };
++  }
++  if (!logId || !isNumericId(logId)) return null;
++  const org = normalizeAzureOrgUrl(scope.org);
++  if (!org || !isSafeAzureProject(scope.project)) return null;
++  return {
++    ...CI_ENV_BASE,
++    FL_ORG: org,
++    FL_PROJECT: scope.project.trim(),
++    FL_RUN_ID: runId,
++    FL_LOG_ID: logId,
++    FL_CMD: AZ_FAILED_LOGS_SCRIPT,
++  };
++}
++
++const AZ_PROJECTS_SCRIPT = 'az devops project list --org "$FL_ORG" --only-show-errors -o json';
++
++export function azureProjectsEnv(orgRaw: string): Record<string, string> | null {
++  const org = normalizeAzureOrgUrl(orgRaw);
++  if (!org) return null;
++  return {
++    ...CI_ENV_BASE,
++    FL_ORG: org,
++    FL_CMD: AZ_PROJECTS_SCRIPT,
++  };
++}
++
++/**
++ * Asks every organization the signed-in az account belongs to which projects build these GitHub
++ * repositories. One token and parallel requests, since az itself takes about a second per project.
++ * The token goes to curl over stdin so it never shows in the process list.
++ */
++const AZ_FIND_SCRIPT = [
++  "(",
++  "command -v az >/dev/null 2>&1 || exit 127",
++  "if ! _tok=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv --only-show-errors); then exit 1; fi",
++  '_get() { printf \'header = "Authorization: Bearer %s"\\n\' "$_tok" | curl -sS --max-time 15 -K - "$@"; }',
++  '_me=$(_get "https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1" | grep -oE \'"id":"[0-9a-fA-F-]{36}"\' | head -n 1 | cut -d\'"\' -f4)',
++  'if [ -z "$_me" ]; then echo "Azure DevOps did not return a profile for the az account."; exit 1; fi',
++  "_tmp=$(mktemp -d) || exit 1",
++  "trap 'rm -rf \"$_tmp\"' EXIT",
++  'for _o in $(_get "https://app.vssps.visualstudio.com/_apis/accounts?memberId=$_me&api-version=7.1" | grep -oE \'"accountName":"[^"]*"\' | cut -d\'"\' -f4); do',
++  '  printf "AZORG\\t%s\\n" "$_o"',
++  '  _ids=$(_get "https://dev.azure.com/$_o/_apis/projects?\\$top=500&api-version=7.1" | grep -oE \'"id":"[0-9a-fA-F-]{36}"\' | cut -d\'"\' -f4 | paste -sd, -)',
++  '  [ -n "$_ids" ] || continue',
++  "  for _r in $FL_REPOS; do",
++  '    _get -Z --parallel-max 10 "https://dev.azure.com/$_o/{$_ids}/_apis/build/definitions?repositoryId=$_r&repositoryType=GitHub&api-version=7.1" -o "$_tmp/#1"',
++  '    for _f in "$_tmp"/*; do',
++  '      [ -f "$_f" ] || continue',
++  '      _p=$(grep -oE \'"project":[{]"id":"[^"]*","name":"([^"\\\\]|\\\\.)*"\' "$_f" | head -n 1)',
++  '      [ -z "$_p" ] || printf "AZPROJ\\t%s\\t%s\\n" "$_o" "$_p"',
++  "    done",
++  '    rm -f "$_tmp"/*',
++  "  done",
++  "done",
++  ")",
++].join("\n");
++
++export function findAzurePipelinesEnv(repos: ReadonlyArray<string>): Record<string, string> | null {
++  const safe = [...new Set(repos.filter(isSafeRepoSlug))];
++  if (safe.length === 0) return null;
++  return { ...CI_ENV_BASE, FL_REPOS: safe.join(" "), FL_CMD: AZ_FIND_SCRIPT };
++}
++
++const GH_ACTION_SCRIPTS: Record<CiActionKind, string> = {
++  "rerun-failed": [
++    GH_AUTH_PREFIX,
++    'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++    'if [ -n "$FL_REPO" ]; then gh run rerun "$FL_RUN_ID" -R "$FL_REPO" --failed',
++    'else gh run rerun "$FL_RUN_ID" --failed',
++    "fi",
++  ].join("\n"),
++  rerun: [
++    GH_AUTH_PREFIX,
++    'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++    'if [ -n "$FL_REPO" ]; then gh run rerun "$FL_RUN_ID" -R "$FL_REPO"',
++    'else gh run rerun "$FL_RUN_ID"',
++    "fi",
++  ].join("\n"),
++  cancel: [
++    GH_AUTH_PREFIX,
++    'if [ -n "$FL_ROOT" ] && [ -d "$FL_ROOT" ]; then cd "$FL_ROOT"; fi',
++    'if [ -n "$FL_REPO" ]; then gh run cancel "$FL_RUN_ID" -R "$FL_REPO"',
++    'else gh run cancel "$FL_RUN_ID"',
++    "fi",
++  ].join("\n"),
++};
++
++const AZ_QUEUE_SCRIPT = [
++  'if [ -n "$FL_BRANCH" ]; then az pipelines build queue --definition-id "$FL_DEF_ID" --branch "$FL_BRANCH" --org "$FL_ORG" --project "$FL_PROJECT" --only-show-errors -o none',
++  'else az pipelines build queue --definition-id "$FL_DEF_ID" --org "$FL_ORG" --project "$FL_PROJECT" --only-show-errors -o none',
++  "fi",
++].join("; ");
++
++const AZ_CANCEL_SCRIPT =
++  'az pipelines build cancel --build-id "$FL_RUN_ID" --org "$FL_ORG" --project "$FL_PROJECT" --only-show-errors -o none';
++
++export function runActionEnv(input: {
++  readonly root: string;
++  readonly scope: CiScope;
++  readonly action: CiActionKind;
++  readonly runId: string;
++  readonly definitionId: string | null;
++  readonly branch: string;
++}): Record<string, string> | null {
++  const { root, scope, action, runId, definitionId, branch } = input;
++  if (!isNumericId(runId)) return null;
++  if (scope.provider === "github") {
++    if (scope.repo !== null && !isSafeRepoSlug(scope.repo)) return null;
++    const ghUser = githubAccountEnv(scope.account);
++    if (ghUser === null) return null;
++    return {
++      ...CI_ENV_BASE,
++      FL_ROOT: root,
++      FL_REPO: scope.repo ?? "",
++      FL_GH_USER: ghUser,
++      FL_RUN_ID: runId,
++      FL_CMD: GH_ACTION_SCRIPTS[action],
++    };
++  }
++  const org = normalizeAzureOrgUrl(scope.org);
++  if (!org || !isSafeAzureProject(scope.project)) return null;
++  if (action === "cancel") {
++    return {
++      ...CI_ENV_BASE,
++      FL_ORG: org,
++      FL_PROJECT: scope.project.trim(),
++      FL_RUN_ID: runId,
++      FL_CMD: AZ_CANCEL_SCRIPT,
++    };
++  }
++  if (!definitionId || !isNumericId(definitionId)) return null;
++  return {
++    ...CI_ENV_BASE,
++    FL_ORG: org,
++    FL_PROJECT: scope.project.trim(),
++    FL_DEF_ID: definitionId,
++    FL_BRANCH: branch,
++    FL_CMD: AZ_QUEUE_SCRIPT,
++  };
++}
++
++/** Command typed into a visible terminal tab for live logs or watching a run. */
++export function terminalLogsCommand(input: {
++  readonly scope: CiScope;
++  readonly runId: string;
++  readonly mode: "failed-logs" | "logs" | "watch";
++  readonly logId?: string | null;
++}): string | null {
++  const { scope, runId, mode, logId } = input;
++  if (!isNumericId(runId)) return null;
++  if (scope.provider === "github") {
++    if (scope.repo !== null && !isSafeRepoSlug(scope.repo)) return null;
++    const ghUser = githubAccountEnv(scope.account);
++    if (ghUser === null) return null;
++    const authPrefix = ghUser
++      ? `GH_TOKEN="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com --user ${shellQuote(ghUser)})" `
++      : "";
++    const repoArg = scope.repo ? ` -R ${shellQuote(scope.repo)}` : "";
++    if (mode === "watch") return `${authPrefix}gh run watch ${runId}${repoArg}`;
++    if (mode === "failed-logs") return `${authPrefix}gh run view ${runId}${repoArg} --log-failed`;
++    return `${authPrefix}gh run view ${runId}${repoArg} --log`;
++  }
++  const org = normalizeAzureOrgUrl(scope.org);
++  if (!org || !isSafeAzureProject(scope.project)) return null;
++  if (logId && isNumericId(logId)) {
++    return `az devops invoke --area build --resource logs --route-parameters project=${shellQuote(scope.project.trim())} buildId=${runId} logId=${logId} --org ${shellQuote(org)} --api-version 7.1 --query value -o tsv --only-show-errors`;
++  }
++  return `az pipelines build show --id ${runId} --org ${shellQuote(org)} --project ${shellQuote(scope.project.trim())} --only-show-errors`;
++}
+diff --git a/apps/web/src/components/ci/ciState.test.ts b/apps/web/src/components/ci/ciState.test.ts
+new file mode 100644
+index 00000000..cf2ba2c8
+--- /dev/null
++++ b/apps/web/src/components/ci/ciState.test.ts
+@@ -0,0 +1,331 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  ciProblem,
++  extractJsonPayload,
++  formatCiChatReport,
++  formatDurationCompact,
++  groupRuns,
++  parseAzureFromRemote,
++  parseAzurePipelineLookup,
++  parseAzureProjects,
++  parseAzureRuns,
++  parseAzureTimeline,
++  parseDetectOutput,
++  parseGithubRepoFromRemote,
++  parseGithubRunJobs,
++  parseGithubRuns,
++} from "./ciState";
++
++describe("ciState", () => {
++  it("parses GitHub remotes including custom github-* SSH host aliases", () => {
++    expect(parseGithubRepoFromRemote("git@github.com:octo/site.git")).toBe(
++      "octo/site",
++    );
++    expect(parseGithubRepoFromRemote("https://github.com/octo/app.git")).toBe(
++      "octo/app",
++    );
++    expect(parseGithubRepoFromRemote("git@github-work:acme/shop-api.git")).toBe(
++      "acme/shop-api",
++    );
++    expect(parseGithubRepoFromRemote("https://git.example.com/scm/shop/shop-api.git")).toBeNull();
++  });
++
++  it("parses Azure DevOps HTTPS and SSH remotes", () => {
++    expect(parseAzureFromRemote("https://dev.azure.com/acme/Tools/_git/api")).toEqual({
++      org: "https://dev.azure.com/acme",
++      project: "Tools",
++    });
++    expect(parseAzureFromRemote("git@ssh.dev.azure.com:v3/acme/My%20Proj/repo")).toEqual({
++      org: "https://dev.azure.com/acme",
++      project: "My Proj",
++    });
++    expect(parseAzureFromRemote("https://acme.visualstudio.com/App/_git/shop-web")).toEqual({
++      org: "https://acme.visualstudio.com",
++      project: "App",
++    });
++  });
++
++  it("extracts JSON even when CLIs print spinner text or warnings before it", () => {
++    const raw =
++      'Working...\nWARNING: This command is from the following extension: azure-devops\n[{"id": 1}]\n';
++    expect(extractJsonPayload(raw)).toEqual([{ id: 1 }]);
++  });
++
++  it("detects workspace CI config, branch, and defaults", () => {
++    const detected = parseDetectOutput(
++      [
++        "BRANCH\tfeat/ci-tab",
++        "REMOTE\torigin\tgit@github-work:acme/shop-api.git",
++        "FILE\tazure",
++        "CLI\tgh",
++        "CLI\taz",
++        "AZCFG\torganization\thttps://dev.azure.com/acme/",
++        "AZCFG\tproject\tApp",
++      ].join("\n"),
++    );
++    expect(detected).toMatchObject({
++      branch: "feat/ci-tab",
++      repoName: "shop-api",
++      githubRepo: "acme/shop-api",
++      hasGithubWorkflows: false,
++      hasAzurePipelines: true,
++      hasGh: true,
++      hasAz: true,
++      azureDefaultOrg: "https://dev.azure.com/acme",
++      azureDefaultProject: "App",
++      recommendedProvider: "azure",
++    });
++    expect(detected.repos).toHaveLength(1);
++  });
++
++  it("detects multiple nested git repositories inside a non-git parent folder", () => {
++    const detected = parseDetectOutput(
++      [
++        "REPO\tshop-gitops\t/Users/me/code/shop/shop-gitops",
++        "BRANCH\tmain",
++        "REMOTE\torigin\tgit@github.com:acme/shop-gitops.git",
++        "FILE\tgithub",
++        "REPO\tshop-mono\t/Users/me/code/shop/shop-mono",
++        "BRANCH\tdevelop",
++        "REMOTE\torigin\tgit@github.com:acme/shop-mono.git",
++        "FILE\tgithub",
++        "CLI\tgh",
++      ].join("\n"),
++    );
++    expect(detected.recommendedProvider).toBe("github");
++    expect(detected.repos).toEqual([
++      {
++        name: "shop-gitops",
++        path: "/Users/me/code/shop/shop-gitops",
++        branch: "main",
++        githubRepo: "acme/shop-gitops",
++        hasGithubWorkflows: true,
++        hasAzurePipelines: false,
++        azureOrg: null,
++        azureProject: null,
++      },
++      {
++        name: "shop-mono",
++        path: "/Users/me/code/shop/shop-mono",
++        branch: "develop",
++        githubRepo: "acme/shop-mono",
++        hasGithubWorkflows: true,
++        hasAzurePipelines: false,
++        azureOrg: null,
++        azureProject: null,
++      },
++    ]);
++  });
++
++  it("parses GitHub Actions runs and groups failing runs first on this branch", () => {
++    const raw = `Working...\n${JSON.stringify([
++      {
++        databaseId: 10,
++        workflowName: "Lint",
++        displayTitle: "chore: clean",
++        headBranch: "feat/ci",
++        event: "push",
++        status: "completed",
++        conclusion: "success",
++        createdAt: "2026-12-25T10:00:00Z",
++        updatedAt: "2026-12-25T10:00:38Z",
++        url: "https://github.com/a/b/actions/runs/10",
++        number: 10,
++      },
++      {
++        databaseId: 11,
++        workflowName: "CI",
++        displayTitle: "fix: tests",
++        headBranch: "feat/ci",
++        event: "push",
++        status: "completed",
++        conclusion: "failure",
++        createdAt: "2026-12-25T09:58:00Z",
++        updatedAt: "2026-12-25T09:59:00Z",
++        url: "https://github.com/a/b/actions/runs/11",
++        number: 11,
++      },
++      {
++        databaseId: 12,
++        workflowName: "CI",
++        displayTitle: "main build",
++        headBranch: "main",
++        event: "push",
++        status: "completed",
++        conclusion: "success",
++        createdAt: "2026-12-25T10:05:00Z",
++        updatedAt: "2026-12-25T10:06:00Z",
++        url: "https://github.com/a/b/actions/runs/12",
++        number: 12,
++      },
++    ])}`;
++    const runs = parseGithubRuns(raw);
++    expect(runs).toHaveLength(3);
++    const grouped = groupRuns(runs, "feat/ci", null);
++    expect(grouped.thisBranch.map((r) => r.id)).toEqual(["11", "10"]);
++    expect(grouped.thisBranch[0]?.level).toBe("failed");
++    expect(grouped.thisBranch[1]?.durationSeconds).toBe(38);
++    expect(grouped.otherBranches.map((r) => r.id)).toEqual(["12"]);
++  });
++
++  it("parses Azure Pipelines runs, timeline failures, and projects", () => {
++    const runs = parseAzureRuns(
++      JSON.stringify([
++        {
++          id: 501,
++          buildNumber: "20261225.3",
++          definition: { id: 14, name: "shop-api-ci" },
++          sourceBranch: "refs/heads/feat/ci",
++          status: "completed",
++          result: "failed",
++          reason: "individualCI",
++          queueTime: "2026-12-25T08:00:00Z",
++          startTime: "2026-12-25T08:00:10Z",
++          finishTime: "2026-12-25T08:02:10Z",
++          triggerInfo: { "ci.message": "feat: add endpoint\nmore lines" },
++          repository: { name: "shop-api" },
++          _links: { web: { href: "https://dev.azure.com/acme/App/_build/results?buildId=501" } },
++        },
++      ]),
++    );
++    expect(runs[0]).toMatchObject({
++      id: "501",
++      provider: "azure",
++      number: "#20261225.3",
++      workflow: "shop-api-ci",
++      definitionId: "14",
++      title: "feat: add endpoint",
++      branch: "feat/ci",
++      level: "failed",
++      durationSeconds: 120,
++      repositoryName: "shop-api",
++    });
++
++    const jobs = parseAzureTimeline(
++      JSON.stringify({
++        records: [
++          {
++            id: "job-1",
++            parentId: null,
++            type: "Job",
++            name: "Build & Test",
++            state: "completed",
++            result: "failed",
++          },
++          {
++            id: "task-1",
++            parentId: "job-1",
++            type: "Task",
++            name: "Run pytest",
++            state: "completed",
++            result: "failed",
++            log: { id: 29 },
++            issues: [{ type: "error", message: "AssertionError: 500 != 200" }],
++          },
++        ],
++      }),
++    );
++    expect(jobs).toHaveLength(1);
++    expect(jobs[0]).toMatchObject({
++      name: "Build & Test",
++      level: "failed",
++      failedStep: "Run pytest",
++      logId: "29",
++      errorLines: ["AssertionError: 500 != 200"],
++    });
++
++    expect(
++      parseAzureProjects(JSON.stringify({ value: [{ name: "Tools" }, { name: "App" }] })),
++    ).toEqual(["App", "Tools"]);
++  });
++
++  it("reads the repository and web link az leaves empty for GitHub-backed runs", () => {
++    const [run] = parseAzureRuns(
++      JSON.stringify([
++        {
++          id: 2352,
++          repository: { id: "acme/shop-api", name: null },
++          _links: null,
++          url: "https://dev.azure.com/org/caf97f3f/_apis/build/Builds/2352",
++        },
++      ]),
++    );
++    expect(run).toMatchObject({
++      repositoryName: "shop-api",
++      url: "https://dev.azure.com/org/caf97f3f/_build/results?buildId=2352",
++    });
++  });
++
++  it("reads which Azure projects build the workspace, once each", () => {
++    const line = 'AZPROJ\torg\t"project":{"id":"1","name":"R\\u0026D \\"X\\""';
++    expect(parseAzurePipelineLookup(["AZORG\torg", line, line].join("\r\n"))).toEqual({
++      orgs: ["https://dev.azure.com/org"],
++      matches: [{ org: "https://dev.azure.com/org", project: 'R&D "X"' }],
++    });
++    expect(parseAzurePipelineLookup("")).toEqual({ orgs: [], matches: [] });
++  });
++
++  it("parses GitHub jobs, classifies CLI problems, and formats chat reports safely", () => {
++    const jobs = parseGithubRunJobs(
++      JSON.stringify({
++        jobs: [
++          {
++            databaseId: 9,
++            name: "web-test",
++            status: "completed",
++            conclusion: "failure",
++            steps: [
++              { name: "Checkout", conclusion: "success" },
++              { name: "Run unit tests", conclusion: "failure" },
++            ],
++          },
++        ],
++      }),
++    );
++    expect(jobs[0]?.failedStep).toBe("Run unit tests");
++
++    expect(ciProblem("github", "sh: gh: command not found", 127).kind).toBe("not-installed");
++    expect(
++      ciProblem("github", "To get started with GitHub CLI, please run: gh auth login", 4).kind,
++    ).toBe("not-authenticated");
++    expect(
++      ciProblem(
++        "azure",
++        "ERROR: 'pipelines' is misspelled or not in the 'az' command group. Extension azure-devops not installed",
++        2,
++      ).kind,
++    ).toBe("missing-extension");
++    expect(ciProblem("github", "⣿ ⣷ ⣯ failed to get runs: HTTP 404: Not Found", 1)).toEqual({
++      kind: "not-found",
++      provider: "github",
++      detail: "failed to get runs: HTTP 404: Not Found",
++    });
++    expect(formatDurationCompact(125)).toBe("2m 5s");
++
++    const report = formatCiChatReport(
++      {
++        id: "11",
++        provider: "github",
++        number: "#11",
++        workflow: "CI",
++        definitionId: null,
++        title: "fix: tests",
++        branch: "feat/ci",
++        event: "push",
++        level: "failed",
++        statusLabel: "failure",
++        createdAt: null,
++        updatedAt: null,
++        durationSeconds: 60,
++        url: "https://github.com/a/b/actions/runs/11",
++        repositoryName: null,
++      },
++      jobs,
++      "\x1b[31mFAIL test.ts\x1b[0m\nhttps://user:secret@host/path",
++    );
++    expect(report).toContain('web-test -> step "Run unit tests"');
++    expect(report).toContain("FAIL test.ts");
++    expect(report).not.toContain("user:secret@");
++  });
++});
+diff --git a/apps/web/src/components/ci/ciState.ts b/apps/web/src/components/ci/ciState.ts
+new file mode 100644
+index 00000000..87f89e2b
+--- /dev/null
++++ b/apps/web/src/components/ci/ciState.ts
+@@ -0,0 +1,814 @@
++import { type CiProviderKind, isSafeRepoSlug, normalizeAzureOrgUrl } from "./ciCommands";
++
++export type CiLevel = "failed" | "warning" | "running" | "queued" | "ok" | "cancelled";
++
++export interface CiRun {
++  readonly id: string;
++  readonly provider: CiProviderKind;
++  readonly number: string;
++  readonly workflow: string;
++  readonly definitionId: string | null;
++  readonly title: string;
++  readonly branch: string;
++  readonly event: string;
++  readonly level: CiLevel;
++  readonly statusLabel: string;
++  readonly createdAt: string | null;
++  readonly updatedAt: string | null;
++  readonly durationSeconds: number | null;
++  readonly url: string | null;
++  readonly repositoryName: string | null;
++}
++
++export interface CiJob {
++  readonly id: string;
++  readonly name: string;
++  readonly level: CiLevel;
++  readonly failedStep: string | null;
++  readonly errorLines: ReadonlyArray<string>;
++  readonly logId: string | null;
++  readonly url: string | null;
++  readonly durationSeconds: number | null;
++}
++
++export interface CiWorkspaceRepo {
++  readonly name: string;
++  readonly path: string;
++  readonly branch: string | null;
++  readonly githubRepo: string | null;
++  readonly hasGithubWorkflows: boolean;
++  readonly hasAzurePipelines: boolean;
++  readonly azureOrg: string | null;
++  readonly azureProject: string | null;
++}
++
++export interface CiWorkspaceSetup {
++  readonly repos: ReadonlyArray<CiWorkspaceRepo>;
++  readonly branch: string | null;
++  readonly repoName: string | null;
++  readonly githubRepo: string | null;
++  readonly hasGithubWorkflows: boolean;
++  readonly hasAzurePipelines: boolean;
++  readonly hasGh: boolean;
++  readonly hasAz: boolean;
++  readonly azureDefaultOrg: string | null;
++  readonly azureDefaultProject: string | null;
++  readonly recommendedProvider: CiProviderKind | null;
++}
++
++export type CiProblem =
++  | { readonly kind: "not-installed"; readonly provider: CiProviderKind }
++  | { readonly kind: "missing-extension"; readonly provider: "azure" }
++  | {
++      readonly kind: "not-authenticated";
++      readonly provider: CiProviderKind;
++      readonly detail: string;
++    }
++  | { readonly kind: "not-found"; readonly provider: CiProviderKind; readonly detail: string }
++  | { readonly kind: "unreachable"; readonly provider: CiProviderKind; readonly detail: string }
++  | { readonly kind: "failed"; readonly provider: CiProviderKind; readonly detail: string };
++
++// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping ANSI escape sequences from CLI output
++const ANSI_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
++
++export function stripAnsi(text: string): string {
++  return text.replace(ANSI_PATTERN, "");
++}
++
++/** Strips ANSI escapes, Braille spinner frames, and any credentials embedded in URLs. */
++export function sanitizeCliText(text: string): string {
++  return stripAnsi(text)
++    .replace(/[\u2800-\u28ff]+/g, "")
++    .replace(/(https?:\/\/)([^/\s@:]+:[^/\s@]+@)/gi, "$1***@")
++    .replace(/^[ \t]+/gm, "")
++    .trim();
++}
++
++/** Extracts the JSON array/object from CLI output that may have leading warnings or spinner text. */
++export function extractJsonPayload(raw: string): unknown | null {
++  const cleaned = stripAnsi(raw).replace(/\r\n/g, "\n").trim();
++  if (!cleaned) return null;
++  try {
++    return JSON.parse(cleaned);
++  } catch {
++    // Fall through to scan for the outermost JSON structure.
++  }
++  const firstArr = cleaned.indexOf("[");
++  const firstObj = cleaned.indexOf("{");
++  const start = firstArr >= 0 && (firstObj < 0 || firstArr < firstObj) ? firstArr : firstObj;
++  if (start < 0) return null;
++  const closeChar = cleaned[start] === "[" ? "]" : "}";
++  const end = cleaned.lastIndexOf(closeChar);
++  if (end <= start) return null;
++  try {
++    return JSON.parse(cleaned.slice(start, end + 1));
++  } catch {
++    return null;
++  }
++}
++
++export function normalizeBranch(branch: string | null | undefined): string {
++  if (!branch) return "";
++  return branch.replace(/^refs\/heads\//, "").replace(/^refs\/tags\//, "");
++}
++
++/** Parses `owner/repo` from a GitHub HTTPS or SSH (including `github-*` alias) remote URL. */
++export function parseGithubRepoFromRemote(url: string): string | null {
++  const trimmed = url.trim();
++  const ssh = /^[^@\s]+@([^:\s]+):(.+?)(?:\.git)?\/?$/.exec(trimmed);
++  if (ssh) {
++    const host = ssh[1]?.toLowerCase() ?? "";
++    const path = ssh[2] ?? "";
++    if (host === "github.com" || host.startsWith("github-") || host.endsWith(".github.com")) {
++      return isSafeRepoSlug(path) ? path : null;
++    }
++    return null;
++  }
++  try {
++    const parsed = new URL(trimmed);
++    const host = parsed.hostname.toLowerCase();
++    if (host !== "github.com" && !host.endsWith(".github.com")) return null;
++    const parts = parsed.pathname
++      .replace(/\.git$/, "")
++      .replace(/^\/+|\/+$/g, "")
++      .split("/");
++    if (parts.length !== 2) return null;
++    const slug = `${parts[0]}/${parts[1]}`;
++    return isSafeRepoSlug(slug) ? slug : null;
++  } catch {
++    return null;
++  }
++}
++
++/** Parses Azure DevOps `{ org, project }` from a `dev.azure.com` or `*.visualstudio.com` remote. */
++export function parseAzureFromRemote(
++  url: string,
++): { readonly org: string; readonly project: string } | null {
++  const trimmed = url.trim();
++  const devSsh = /^[^@\s]+@ssh\.dev\.azure\.com:v3\/([^/]+)\/([^/]+)\/[^/]+$/i.exec(trimmed);
++  if (devSsh && devSsh[1] && devSsh[2]) {
++    return {
++      org: `https://dev.azure.com/${devSsh[1]}`,
++      project: decodeURIComponent(devSsh[2]),
++    };
++  }
++  try {
++    const parsed = new URL(trimmed);
++    const host = parsed.hostname.toLowerCase();
++    const parts = parsed.pathname
++      .replace(/^\/+|\/+$/g, "")
++      .split("/")
++      .map((part) => decodeURIComponent(part));
++    if (
++      host === "dev.azure.com" &&
++      parts.length >= 4 &&
++      parts[2] === "_git" &&
++      parts[0] &&
++      parts[1]
++    ) {
++      return { org: `https://dev.azure.com/${parts[0]}`, project: parts[1] };
++    }
++    if (host.endsWith(".visualstudio.com")) {
++      const gitIdx = parts.indexOf("_git");
++      if (gitIdx >= 1 && parts[gitIdx - 1]) {
++        return { org: `https://${host}`, project: parts[gitIdx - 1]! };
++      }
++    }
++  } catch {
++    return null;
++  }
++  return null;
++}
++
++function repoNameFromRemote(url: string): string | null {
++  const cleaned = url
++    .trim()
++    .replace(/\/+$/, "")
++    .replace(/\.git$/, "");
++  const last = cleaned.split(/[/:]/).at(-1) ?? "";
++  return last || null;
++}
++
++interface RawRepoSection {
++  name: string;
++  path: string;
++  branch: string | null;
++  remotes: Array<{ name: string; url: string }>;
++  hasGithubWorkflows: boolean;
++  hasAzurePipelines: boolean;
++}
++
++function finalizeRepoSection(raw: RawRepoSection): CiWorkspaceRepo {
++  const remotes = raw.remotes.toSorted(
++    (a, b) => Number(b.name === "origin") - Number(a.name === "origin"),
++  );
++  let repoName: string | null = raw.name || null;
++  let githubRepo: string | null = null;
++  let azureOrg: string | null = null;
++  let azureProject: string | null = null;
++  for (const remote of remotes) {
++    if (!repoName) repoName = repoNameFromRemote(remote.url);
++    if (!githubRepo) githubRepo = parseGithubRepoFromRemote(remote.url);
++    const azRemote = parseAzureFromRemote(remote.url);
++    if (azRemote) {
++      azureOrg = azureOrg ?? azRemote.org;
++      azureProject = azureProject ?? azRemote.project;
++    }
++  }
++  const fallbackName = raw.path.replace(/\/+$/, "").split("/").at(-1) ?? "";
++  return {
++    name: repoName || fallbackName,
++    path: raw.path,
++    branch: raw.branch,
++    githubRepo,
++    hasGithubWorkflows: raw.hasGithubWorkflows,
++    hasAzurePipelines: raw.hasAzurePipelines,
++    azureOrg,
++    azureProject,
++  };
++}
++
++export function parseDetectOutput(output: string): CiWorkspaceSetup {
++  let hasGh = false;
++  let hasAz = false;
++  let azureDefaultOrg: string | null = null;
++  let azureDefaultProject: string | null = null;
++  const sections: Array<RawRepoSection> = [];
++  let current: RawRepoSection | null = null;
++
++  const ensureCurrent = (): RawRepoSection => {
++    if (current === null) {
++      current = {
++        name: "",
++        path: "",
++        branch: null,
++        remotes: [],
++        hasGithubWorkflows: false,
++        hasAzurePipelines: false,
++      };
++      sections.push(current);
++    }
++    return current;
++  };
++
++  for (const rawLine of stripAnsi(output).split(/\r*\n/)) {
++    const parts = rawLine.split("\t");
++    const tag = parts[0];
++    if (tag === "REPO") {
++      current = {
++        name: (parts[1] ?? "").trim(),
++        path: (parts[2] ?? "").trim(),
++        branch: null,
++        remotes: [],
++        hasGithubWorkflows: false,
++        hasAzurePipelines: false,
++      };
++      sections.push(current);
++    } else if (tag === "BRANCH") {
++      const value = (parts[1] ?? "").trim();
++      if (value && value !== "HEAD") ensureCurrent().branch = value;
++    } else if (tag === "REMOTE" && parts[1] && parts[2]) {
++      ensureCurrent().remotes.push({ name: parts[1].trim(), url: parts[2].trim() });
++    } else if (tag === "FILE") {
++      if (parts[1]?.trim() === "github") ensureCurrent().hasGithubWorkflows = true;
++      if (parts[1]?.trim() === "azure") ensureCurrent().hasAzurePipelines = true;
++    } else if (tag === "CLI") {
++      if (parts[1]?.trim() === "gh") hasGh = true;
++      if (parts[1]?.trim() === "az") hasAz = true;
++    } else if (tag === "AZCFG" && parts[1] && parts[2]) {
++      const key = parts[1].trim().toLowerCase();
++      const val = parts[2].trim();
++      if (key === "organization") azureDefaultOrg = normalizeAzureOrgUrl(val);
++      if (key === "project" && val) azureDefaultProject = val;
++    }
++  }
++
++  const repos = sections.map(finalizeRepoSection);
++  const primary =
++    repos.find((r) => r.hasGithubWorkflows || r.hasAzurePipelines) ??
++    repos.find((r) => r.githubRepo !== null || r.azureOrg !== null) ??
++    repos[0] ??
++    null;
++
++  for (const repo of repos) {
++    if (!azureDefaultOrg && repo.azureOrg) azureDefaultOrg = repo.azureOrg;
++    if (!azureDefaultProject && repo.azureProject) azureDefaultProject = repo.azureProject;
++  }
++
++  const hasGithubWorkflows = repos.some((r) => r.hasGithubWorkflows);
++  const hasAzurePipelines = repos.some((r) => r.hasAzurePipelines);
++  const githubRepo =
++    repos.find((r) => r.hasGithubWorkflows && r.githubRepo)?.githubRepo ??
++    repos.find((r) => r.githubRepo)?.githubRepo ??
++    null;
++
++  const recommendedProvider: CiProviderKind | null = hasGithubWorkflows
++    ? "github"
++    : hasAzurePipelines
++      ? "azure"
++      : githubRepo
++        ? "github"
++        : azureDefaultOrg
++          ? "azure"
++          : null;
++
++  return {
++    repos,
++    branch: primary?.branch ?? null,
++    repoName: primary?.name || null,
++    githubRepo,
++    hasGithubWorkflows,
++    hasAzurePipelines,
++    hasGh,
++    hasAz,
++    azureDefaultOrg,
++    azureDefaultProject,
++    recommendedProvider,
++  };
++}
++
++function durationBetween(start: string | null, end: string | null): number | null {
++  if (!start || !end) return null;
++  const s = Date.parse(start);
++  const e = Date.parse(end);
++  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return null;
++  return Math.round((e - s) / 1000);
++}
++
++function asString(value: unknown): string {
++  return typeof value === "string" ? value : "";
++}
++
++function asNullableString(value: unknown): string | null {
++  return typeof value === "string" && value.trim() !== "" ? value : null;
++}
++
++function asRecord(value: unknown): Record<string, unknown> | null {
++  return value !== null && typeof value === "object" && !Array.isArray(value)
++    ? (value as Record<string, unknown>)
++    : null;
++}
++
++function githubLevel(status: string, conclusion: string): CiLevel {
++  const s = status.toLowerCase();
++  const c = conclusion.toLowerCase();
++  if (s === "in_progress" || s === "running") return "running";
++  if (s === "queued" || s === "waiting" || s === "pending" || s === "requested") return "queued";
++  if (c === "failure" || c === "timed_out" || c === "startup_failure") return "failed";
++  if (c === "action_required" || c === "stale") return "warning";
++  if (c === "cancelled" || c === "skipped") return "cancelled";
++  if (c === "success" || c === "neutral") return "ok";
++  return s === "completed" ? "ok" : "queued";
++}
++
++function azureLevel(status: string, result: string): CiLevel {
++  const s = status.toLowerCase();
++  const r = result.toLowerCase();
++  if (s === "inprogress" || s === "cancelling") return "running";
++  if (s === "notstarted" || s === "postponed" || s === "none") {
++    if (!r || r === "none") return "queued";
++  }
++  if (r === "failed") return "failed";
++  if (r === "partiallysucceeded") return "warning";
++  if (r === "canceled" || r === "cancelled" || r === "skipped" || r === "abandoned") {
++    return "cancelled";
++  }
++  if (r === "succeeded") return "ok";
++  return s === "completed" ? "ok" : "queued";
++}
++
++export function parseGithubRuns(output: string): ReadonlyArray<CiRun> {
++  const parsed = extractJsonPayload(output);
++  if (!Array.isArray(parsed)) return [];
++  const runs: Array<CiRun> = [];
++  for (const item of parsed) {
++    const rec = asRecord(item);
++    if (!rec) continue;
++    const rawId = rec.databaseId;
++    const id = typeof rawId === "number" || typeof rawId === "string" ? String(rawId) : "";
++    if (!id) continue;
++    const status = asString(rec.status);
++    const conclusion = asString(rec.conclusion);
++    const level = githubLevel(status, conclusion);
++    const createdAt = asNullableString(rec.createdAt);
++    const updatedAt = asNullableString(rec.updatedAt);
++    const num = rec.number;
++    runs.push({
++      id,
++      provider: "github",
++      number: typeof num === "number" || typeof num === "string" ? `#${num}` : `#${id}`,
++      workflow: asString(rec.workflowName) || "CI",
++      definitionId: null,
++      title: asString(rec.displayTitle) || asString(rec.workflowName),
++      branch: normalizeBranch(asString(rec.headBranch)),
++      event: asString(rec.event),
++      level,
++      statusLabel: conclusion || status || "unknown",
++      createdAt,
++      updatedAt,
++      durationSeconds:
++        level === "running" || level === "queued" ? null : durationBetween(createdAt, updatedAt),
++      url: asNullableString(rec.url),
++      repositoryName: null,
++    });
++  }
++  return runs;
++}
++
++export function parseAzureRuns(output: string): ReadonlyArray<CiRun> {
++  const parsed = extractJsonPayload(output);
++  if (!Array.isArray(parsed)) return [];
++  const runs: Array<CiRun> = [];
++  for (const item of parsed) {
++    const rec = asRecord(item);
++    if (!rec) continue;
++    const rawId = rec.id;
++    const id = typeof rawId === "number" || typeof rawId === "string" ? String(rawId) : "";
++    if (!id) continue;
++    const status = asString(rec.status);
++    const result = asString(rec.result);
++    const level = azureLevel(status, result);
++    const def = asRecord(rec.definition);
++    const defId =
++      def && (typeof def.id === "number" || typeof def.id === "string") ? String(def.id) : null;
++    const workflow = (def ? asString(def.name) : "") || "Pipeline";
++    const triggerInfo = asRecord(rec.triggerInfo);
++    const commitMsg = triggerInfo ? asString(triggerInfo["ci.message"]) : "";
++    const buildNumber = asString(rec.buildNumber) || `#${id}`;
++    const links = asRecord(rec._links);
++    const webLink = links ? asRecord(links.web) : null;
++    const repo = asRecord(rec.repository);
++    // az leaves out _links and, for GitHub repositories, the name: its id is "owner/name".
++    const repoName = repo
++      ? (asNullableString(repo.name) ??
++        (asString(repo.id).includes("/") ? asString(repo.id) : null))
++      : null;
++    const apiUrl = /^(https:\/\/.+)\/_apis\/build\/builds\/\d+$/i.exec(asString(rec.url));
++    const startTime = asNullableString(rec.startTime) ?? asNullableString(rec.queueTime);
++    const finishTime = asNullableString(rec.finishTime);
++    runs.push({
++      id,
++      provider: "azure",
++      number: buildNumber.startsWith("#") ? buildNumber : `#${buildNumber}`,
++      workflow,
++      definitionId: defId,
++      title: commitMsg.split("\n")[0]?.trim() || workflow,
++      branch: normalizeBranch(asString(rec.sourceBranch)),
++      event: asString(rec.reason),
++      level,
++      statusLabel: result || status || "unknown",
++      createdAt: asNullableString(rec.queueTime) ?? startTime,
++      updatedAt: finishTime ?? startTime,
++      durationSeconds:
++        level === "running" || level === "queued" ? null : durationBetween(startTime, finishTime),
++      url:
++        (webLink ? asNullableString(webLink.href) : null) ??
++        (apiUrl ? `${apiUrl[1]}/_build/results?buildId=${id}` : null),
++      repositoryName: repoName?.split("/").at(-1) ?? null,
++    });
++  }
++  return runs;
++}
++
++export function parseGithubRunJobs(output: string): ReadonlyArray<CiJob> {
++  const parsed = asRecord(extractJsonPayload(output));
++  const rawJobs = parsed && Array.isArray(parsed.jobs) ? parsed.jobs : [];
++  const jobs: Array<CiJob> = [];
++  for (const item of rawJobs) {
++    const rec = asRecord(item);
++    if (!rec) continue;
++    const id =
++      typeof rec.databaseId === "number" || typeof rec.databaseId === "string"
++        ? String(rec.databaseId)
++        : asString(rec.name);
++    const status = asString(rec.status);
++    const conclusion = asString(rec.conclusion);
++    const level = githubLevel(status, conclusion);
++    const steps = Array.isArray(rec.steps) ? rec.steps : [];
++    let failedStep: string | null = null;
++    for (const step of steps) {
++      const s = asRecord(step);
++      if (!s) continue;
++      const sc = asString(s.conclusion).toLowerCase();
++      if (sc === "failure" || sc === "timed_out") {
++        failedStep = asNullableString(s.name);
++        break;
++      }
++    }
++    jobs.push({
++      id: id || `job-${jobs.length}`,
++      name: asString(rec.name) || "Job",
++      level,
++      failedStep,
++      errorLines: [],
++      logId: null,
++      url: asNullableString(rec.url),
++      durationSeconds: durationBetween(
++        asNullableString(rec.startedAt),
++        asNullableString(rec.completedAt),
++      ),
++    });
++  }
++  return sortJobs(jobs);
++}
++
++export function parseAzureTimeline(output: string): ReadonlyArray<CiJob> {
++  const parsed = asRecord(extractJsonPayload(output));
++  const rawRecords = parsed && Array.isArray(parsed.records) ? parsed.records : [];
++  const records = rawRecords.map(asRecord).filter((r): r is Record<string, unknown> => r !== null);
++  const byParent = new Map<string, Array<Record<string, unknown>>>();
++  const jobRecords: Array<Record<string, unknown>> = [];
++
++  for (const rec of records) {
++    const type = asString(rec.type).toLowerCase();
++    const parentId = asNullableString(rec.parentId);
++    if (parentId) {
++      const list = byParent.get(parentId) ?? [];
++      list.push(rec);
++      byParent.set(parentId, list);
++    }
++    if (type === "job") jobRecords.push(rec);
++  }
++
++  // Fallback when a pipeline only has Task/Stage records without explicit Job rows.
++  const sourceRecords =
++    jobRecords.length > 0
++      ? jobRecords
++      : records.filter((r) => {
++          const t = asString(r.type).toLowerCase();
++          return t === "task" || t === "stage";
++        });
++
++  const jobs: Array<CiJob> = [];
++  for (const rec of sourceRecords) {
++    const id = asString(rec.id) || `rec-${jobs.length}`;
++    const children = byParent.get(id) ?? [];
++    let failedStep: string | null = null;
++    let logId: string | null = null;
++    const errorLines: Array<string> = [];
++
++    const ownLog = asRecord(rec.log);
++    if (ownLog && (typeof ownLog.id === "number" || typeof ownLog.id === "string")) {
++      logId = String(ownLog.id);
++    }
++
++    const collectIssues = (node: Record<string, unknown>) => {
++      const issues = Array.isArray(node.issues) ? node.issues : [];
++      for (const issue of issues) {
++        const ir = asRecord(issue);
++        if (!ir) continue;
++        const itype = asString(ir.type).toLowerCase();
++        const msg = sanitizeCliText(asString(ir.message));
++        if (msg && (itype === "error" || errorLines.length === 0)) {
++          errorLines.push(msg);
++        }
++      }
++    };
++
++    collectIssues(rec);
++    for (const child of children) {
++      const cLevel = azureLevel(asString(child.state), asString(child.result));
++      if (cLevel === "failed" || cLevel === "warning") {
++        if (!failedStep) failedStep = asNullableString(child.name);
++        const childLog = asRecord(child.log);
++        if (childLog && (typeof childLog.id === "number" || typeof childLog.id === "string")) {
++          logId = String(childLog.id);
++        }
++        collectIssues(child);
++      }
++    }
++
++    jobs.push({
++      id,
++      name: asString(rec.name) || "Job",
++      level: azureLevel(asString(rec.state), asString(rec.result)),
++      failedStep,
++      errorLines: errorLines.slice(0, 4),
++      logId,
++      url: null,
++      durationSeconds: durationBetween(
++        asNullableString(rec.startTime),
++        asNullableString(rec.finishTime),
++      ),
++    });
++  }
++  return sortJobs(jobs);
++}
++
++export function parseAzureProjects(output: string): ReadonlyArray<string> {
++  const parsed = extractJsonPayload(output);
++  const items = Array.isArray(parsed)
++    ? parsed
++    : asRecord(parsed) && Array.isArray(asRecord(parsed)?.value)
++      ? (asRecord(parsed)!.value as ReadonlyArray<unknown>)
++      : [];
++  const names: Array<string> = [];
++  for (const item of items) {
++    const rec = asRecord(item);
++    const name = rec ? asNullableString(rec.name) : null;
++    if (name) names.push(name);
++  }
++  return names.toSorted((a, b) => a.localeCompare(b));
++}
++
++export interface AzurePipelineLookup {
++  readonly orgs: ReadonlyArray<string>;
++  readonly matches: ReadonlyArray<{ readonly org: string; readonly project: string }>;
++}
++
++/** Reads the AZORG and AZPROJ lines of `findAzurePipelinesEnv`. */
++export function parseAzurePipelineLookup(output: string): AzurePipelineLookup {
++  const orgs = new Set<string>();
++  const matches = new Map<string, { org: string; project: string }>();
++  for (const line of stripAnsi(output).split(/\r*\n/)) {
++    const [tag, orgName, fragment] = line.split("\t");
++    const org = orgName ? normalizeAzureOrgUrl(orgName) : null;
++    if (!org) continue;
++    if (tag === "AZORG") orgs.add(org);
++    if (tag !== "AZPROJ" || !fragment) continue;
++    const project = asRecord(asRecord(extractJsonPayload(`{${fragment.trim()}}}`))?.project);
++    const name = asNullableString(project?.name);
++    if (name) matches.set(`${org}/${name}`, { org, project: name });
++  }
++  return { orgs: [...orgs], matches: [...matches.values()] };
++}
++
++const LEVEL_RANK: Record<CiLevel, number> = {
++  failed: 0,
++  warning: 1,
++  running: 2,
++  queued: 3,
++  cancelled: 4,
++  ok: 5,
++};
++
++function sortJobs(jobs: ReadonlyArray<CiJob>): ReadonlyArray<CiJob> {
++  return jobs.toSorted((a, b) => LEVEL_RANK[a.level] - LEVEL_RANK[b.level]);
++}
++
++function runTimestamp(run: CiRun): number {
++  const raw = run.createdAt ?? run.updatedAt;
++  if (!raw) return 0;
++  const parsed = Date.parse(raw);
++  return Number.isNaN(parsed) ? 0 : parsed;
++}
++
++/** Problems sort first within each group, then newest first. */
++export function sortRuns(runs: ReadonlyArray<CiRun>): ReadonlyArray<CiRun> {
++  return runs.toSorted((a, b) => {
++    const aActive =
++      a.level === "failed" || a.level === "warning"
++        ? 0
++        : a.level === "running" || a.level === "queued"
++          ? 1
++          : 2;
++    const bActive =
++      b.level === "failed" || b.level === "warning"
++        ? 0
++        : b.level === "running" || b.level === "queued"
++          ? 1
++          : 2;
++    return aActive - bActive || runTimestamp(b) - runTimestamp(a);
++  });
++}
++
++export function groupRuns(
++  runs: ReadonlyArray<CiRun>,
++  currentBranch: string | null,
++  workspaceRepoName: string | null,
++): {
++  readonly thisBranch: ReadonlyArray<CiRun>;
++  readonly otherBranches: ReadonlyArray<CiRun>;
++} {
++  const normalizedBranch = currentBranch ? normalizeBranch(currentBranch) : null;
++  const normalizedRepo = workspaceRepoName ? workspaceRepoName.toLowerCase() : null;
++  const matchesRepo = (run: CiRun) =>
++    !normalizedRepo || !run.repositoryName || run.repositoryName.toLowerCase() === normalizedRepo;
++
++  const thisBranch: Array<CiRun> = [];
++  const otherBranches: Array<CiRun> = [];
++  for (const run of runs) {
++    if (normalizedBranch && run.branch === normalizedBranch && matchesRepo(run)) {
++      thisBranch.push(run);
++    } else {
++      otherBranches.push(run);
++    }
++  }
++  return {
++    thisBranch: sortRuns(thisBranch),
++    otherBranches: sortRuns(otherBranches),
++  };
++}
++
++export function workflowNames(runs: ReadonlyArray<CiRun>): ReadonlyArray<string> {
++  return [...new Set(runs.map((r) => r.workflow).filter(Boolean))].toSorted((a, b) =>
++    a.localeCompare(b),
++  );
++}
++
++export function ciProblem(provider: CiProviderKind, output: string, exitCode: number): CiProblem {
++  const clean = sanitizeCliText(output);
++  const lower = clean.toLowerCase();
++  if (
++    exitCode === 127 ||
++    lower.includes("command not found") ||
++    lower.includes("not found: gh") ||
++    lower.includes("not found: az")
++  ) {
++    return { kind: "not-installed", provider };
++  }
++  if (
++    provider === "azure" &&
++    (lower.includes("azure-devops") || lower.includes("is not in the 'az' command group")) &&
++    (lower.includes("extension") || lower.includes("not installed"))
++  ) {
++    return { kind: "missing-extension", provider: "azure" };
++  }
++  if (
++    lower.includes("not logged into") ||
++    lower.includes("gh auth login") ||
++    lower.includes("az login") ||
++    lower.includes("authentication") ||
++    lower.includes("unauthorized") ||
++    lower.includes("401") ||
++    lower.includes("tf400813") ||
++    lower.includes("please run 'az login'")
++  ) {
++    return { kind: "not-authenticated", provider, detail: firstMeaningfulLine(clean) };
++  }
++  if (
++    lower.includes("could not resolve to a repository") ||
++    lower.includes("none of the git remotes") ||
++    lower.includes("not a git repository") ||
++    lower.includes("does not exist") ||
++    lower.includes("404") ||
++    lower.includes("no workflows")
++  ) {
++    return { kind: "not-found", provider, detail: firstMeaningfulLine(clean) };
++  }
++  if (
++    lower.includes("timed out") ||
++    lower.includes("could not resolve host") ||
++    lower.includes("connection refused") ||
++    lower.includes("network is unreachable") ||
++    lower.includes("proxy") ||
++    lower.includes("dial tcp")
++  ) {
++    return { kind: "unreachable", provider, detail: firstMeaningfulLine(clean) };
++  }
++  return { kind: "failed", provider, detail: firstMeaningfulLine(clean) };
++}
++
++function firstMeaningfulLine(text: string): string {
++  const lines = text
++    .split(/\r*\n/)
++    .map((line) => line.trim())
++    .filter((line) => line !== "" && !line.startsWith("WARNING:") && line !== "Working...");
++  return (lines[0] ?? text.split(/\r*\n/)[0] ?? "").slice(0, 220);
++}
++
++export function formatDurationCompact(seconds: number | null): string {
++  if (seconds === null || seconds < 0) return "";
++  if (seconds < 60) return `${seconds}s`;
++  const mins = Math.floor(seconds / 60);
++  const secs = seconds % 60;
++  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
++  const hours = Math.floor(mins / 60);
++  const remMins = mins % 60;
++  return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
++}
++
++export function formatCiChatReport(
++  run: CiRun,
++  jobs: ReadonlyArray<CiJob>,
++  failedLogs: string | null,
++): string {
++  const providerLabel = run.provider === "github" ? "GitHub Actions" : "Azure Pipelines";
++  const header = [
++    `${providerLabel} ${run.level}: ${run.workflow} (${run.number})`,
++    run.branch ? `Branch: ${run.branch}` : null,
++    run.title && run.title !== run.workflow ? `Commit: ${run.title}` : null,
++    run.url ? `URL: ${run.url}` : null,
++  ].filter(Boolean);
++
++  const problemJobs = jobs.filter((job) => job.level === "failed" || job.level === "warning");
++  const jobLines: Array<string> = [];
++  for (const job of problemJobs) {
++    const stepSuffix = job.failedStep ? ` -> step "${job.failedStep}"` : "";
++    jobLines.push(`- ${job.name}${stepSuffix}`);
++    for (const err of job.errorLines) {
++      jobLines.push(`  ${err}`);
++    }
++  }
++
++  const sections: Array<string> = [header.join("\n")];
++  if (jobLines.length > 0) {
++    sections.push(`Failed jobs:\n${jobLines.join("\n")}`);
++  }
++  const cleanLogs = failedLogs ? sanitizeCliText(failedLogs) : "";
++  if (cleanLogs) {
++    const tail = cleanLogs.split(/\r*\n/).slice(-50).join("\n");
++    sections.push(`Last failed log lines:\n${tail}`);
++  }
++  return sections.join("\n\n");
++}
+diff --git a/apps/web/src/components/ci/useCi.ts b/apps/web/src/components/ci/useCi.ts
+new file mode 100644
+index 00000000..3ac681b2
+--- /dev/null
++++ b/apps/web/src/components/ci/useCi.ts
+@@ -0,0 +1,406 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { msg, useMessages } from "gt-react";
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { createDockerShell, type DockerShell } from "../docker/dockerShell";
++import { useDockerTerminal } from "../docker/useDocker";
++import { toastManager } from "../ui/toast";
++import {
++  azureProjectsEnv,
++  type CiActionKind,
++  type CiScope,
++  detectEnv,
++  failedLogsTailEnv,
++  findAzurePipelinesEnv,
++  listRunsEnv,
++  RUN_ENV_COMMAND,
++  runActionEnv,
++  runDetailEnv,
++} from "./ciCommands";
++import {
++  type AzurePipelineLookup,
++  type CiJob,
++  type CiProblem,
++  ciProblem,
++  type CiRun,
++  type CiWorkspaceSetup,
++  formatCiChatReport,
++  parseAzurePipelineLookup,
++  parseAzureProjects,
++  parseAzureRuns,
++  parseAzureTimeline,
++  parseDetectOutput,
++  parseGithubRunJobs,
++  parseGithubRuns,
++  sanitizeCliText,
++} from "./ciState";
++
++const REFRESH_MS = 15_000;
++const TIMEOUT_MS = 30_000;
++const ACTION_TIMEOUT_MS = 60_000;
++
++export type CiAnswer<T> = { readonly value: T } | { readonly problem: CiProblem };
++
++const scopeKey = (scope: CiScope) => JSON.stringify(scope);
++
++/** Reads workspace git branch, remotes, CI files, and local CLI defaults once per mount. */
++export function useCiDetect(threadRef: ScopedThreadRef, root: string, active: boolean) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  const [answer, setAnswer] = useState<CiAnswer<CiWorkspaceSetup> | null>(null);
++  const readNow = useRef<() => void>(() => {});
++  const load = useEffectEvent(async (shell: DockerShell): Promise<CiAnswer<CiWorkspaceSetup>> => {
++    const result = await shell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++    if (!result.ok) {
++      const detail = result.reason ?? m(msg("The terminal did not answer."));
++      return { problem: { kind: "failed", provider: "github", detail } };
++    }
++    return { value: parseDetectOutput(result.output) };
++  });
++  const openShell = useEffectEvent((folder: string) =>
++    createDockerShell(terminal, detectEnv(folder)),
++  );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Inspects workspace git remotes and CI files when the tab is shown.
++  useEffect(() => {
++    if (!active) return;
++    let stopped = false;
++    const shell = openShell(root);
++    const read = () =>
++      void load(shell).then((next) => {
++        if (!stopped) setAnswer(next);
++      });
++    readNow.current = read;
++    read();
++    return () => {
++      stopped = true;
++      readNow.current = () => {};
++      shell.dispose();
++    };
++  }, [active, root]);
++
++  return {
++    answer,
++    retry: () => {
++      setAnswer(null);
++      readNow.current();
++    },
++  };
++}
++
++/** Lists pipeline runs for `scope`, polling while `active` and visible. */
++export function useCiRuns(
++  threadRef: ScopedThreadRef,
++  root: string,
++  scope: CiScope | null,
++  active: boolean,
++) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  const key = scope === null ? null : scopeKey(scope);
++  const [reading, setReading] = useState<{
++    key: string;
++    answer: CiAnswer<ReadonlyArray<CiRun>>;
++  } | null>(null);
++  const [refreshing, setRefreshing] = useState(false);
++  const [pending, setPending] = useState<ReadonlyMap<string, CiActionKind>>(() => new Map());
++  const lastAnswer = useRef<string | null>(null);
++  const refreshNow = useRef<() => Promise<void>>(async () => {});
++
++  const openShell = useEffectEvent(() => {
++    const env = scope === null ? null : listRunsEnv(root, scope);
++    return env === null ? null : createDockerShell(terminal, env);
++  });
++
++  const load = useEffectEvent(
++    async (shell: DockerShell, readKey: string, isCurrent: () => boolean) => {
++      if (scope === null) return;
++      const readScope = scope;
++      setRefreshing(true);
++      const result = await shell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++      if (!isCurrent()) return;
++      setRefreshing(false);
++      const raw = JSON.stringify([readKey, result]);
++      if (raw === lastAnswer.current) return;
++      lastAnswer.current = raw;
++      const answer = (): CiAnswer<ReadonlyArray<CiRun>> => {
++        if (!result.ok) {
++          return {
++            problem: result.reason
++              ? { kind: "failed", provider: readScope.provider, detail: result.reason }
++              : { kind: "unreachable", provider: readScope.provider, detail: "" },
++          };
++        }
++        if (result.exitCode !== 0) {
++          return { problem: ciProblem(readScope.provider, result.output, result.exitCode) };
++        }
++        const runs =
++          readScope.provider === "github"
++            ? parseGithubRuns(result.output)
++            : parseAzureRuns(result.output);
++        return { value: runs };
++      };
++      setReading({ key: readKey, answer: answer() });
++    },
++  );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polls CI runs while the tab is open and visible.
++  useEffect(() => {
++    if (!active || key === null) return;
++    const shell = openShell();
++    if (!shell) return;
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const isCurrent = () => !stopped;
++    const refresh = async () => {
++      clearTimeout(timer);
++      await load(shell, key, isCurrent);
++      clearTimeout(timer);
++      if (!stopped && document.visibilityState === "visible") {
++        timer = setTimeout(() => void refresh(), REFRESH_MS);
++      }
++    };
++    const onVisibilityChange = () => {
++      if (document.visibilityState === "visible") void refresh();
++      else clearTimeout(timer);
++    };
++    refreshNow.current = refresh;
++    void refresh();
++    document.addEventListener("visibilitychange", onVisibilityChange);
++    return () => {
++      stopped = true;
++      refreshNow.current = async () => {};
++      clearTimeout(timer);
++      document.removeEventListener("visibilitychange", onVisibilityChange);
++      shell.dispose();
++    };
++  }, [active, key]);
++
++  const runAction = async (run: CiRun, action: CiActionKind) => {
++    if (scope === null) return;
++    const env = runActionEnv({
++      root,
++      scope,
++      action,
++      runId: run.id,
++      definitionId: run.definitionId,
++      branch: run.branch,
++    });
++    if (!env) return;
++    setPending((current) => new Map(current).set(run.id, action));
++    const shell = createDockerShell(terminal, env);
++    const result = await shell.run(RUN_ENV_COMMAND, ACTION_TIMEOUT_MS);
++    shell.dispose();
++    setPending((current) => {
++      const next = new Map(current);
++      next.delete(run.id);
++      return next;
++    });
++    if (!result.ok || result.exitCode !== 0) {
++      const detail = result.ok
++        ? (sanitizeCliText(result.output).split(/\r*\n/)[0] ?? "")
++        : (result.reason ?? "");
++      toastManager.add({
++        type: "error",
++        title: `${run.workflow} ${run.number}`,
++        description: detail || m(msg("Action failed.")),
++      });
++      return;
++    }
++    lastAnswer.current = null;
++    void refreshNow.current();
++  };
++
++  const readReport = async (
++    run: CiRun,
++    knownJobs: ReadonlyArray<CiJob> | null,
++  ): Promise<string | null> => {
++    if (scope === null) return null;
++    let jobs = knownJobs;
++    if (jobs === null) {
++      const detailEnv = runDetailEnv(root, scope, run.id);
++      if (detailEnv) {
++        const detailShell = createDockerShell(terminal, detailEnv);
++        const detailRes = await detailShell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++        detailShell.dispose();
++        if (detailRes.ok && detailRes.exitCode === 0) {
++          jobs =
++            scope.provider === "github"
++              ? parseGithubRunJobs(detailRes.output)
++              : parseAzureTimeline(detailRes.output);
++        }
++      }
++    }
++    const finalJobs = jobs ?? [];
++    const failedLogId =
++      finalJobs.find((job) => (job.level === "failed" || job.level === "warning") && job.logId)
++        ?.logId ??
++      finalJobs.find((job) => job.logId)?.logId ??
++      null;
++    let failedLogs: string | null = null;
++    const logsEnv = failedLogsTailEnv(root, scope, run.id, failedLogId);
++    if (logsEnv) {
++      const logsShell = createDockerShell(terminal, logsEnv);
++      const logsRes = await logsShell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++      logsShell.dispose();
++      if (logsRes.ok && logsRes.exitCode === 0) {
++        failedLogs = logsRes.output;
++      }
++    }
++    return formatCiChatReport(run, finalJobs, failedLogs);
++  };
++
++  return {
++    answer: reading !== null && reading.key === key ? reading.answer : null,
++    refreshing,
++    pending,
++    refresh: () => {
++      lastAnswer.current = null;
++      void refreshNow.current();
++    },
++    runAction,
++    readReport,
++  };
++}
++
++/** Reads jobs / timeline for a single expanded run, once when mounted. */
++export function useCiRunDetail(
++  threadRef: ScopedThreadRef,
++  root: string,
++  scope: CiScope,
++  runId: string,
++) {
++  const { terminal } = useDockerTerminal(threadRef);
++  const [answer, setAnswer] = useState<CiAnswer<ReadonlyArray<CiJob>> | null>(null);
++  const start = useEffectEvent(() => {
++    const env = runDetailEnv(root, scope, runId);
++    if (env === null) return null;
++    return { shell: createDockerShell(terminal, env), provider: scope.provider };
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches job details once when the user expands a run row.
++  useEffect(() => {
++    const started = start();
++    if (!started) return;
++    const { shell, provider } = started;
++    let stopped = false;
++    void shell.run(RUN_ENV_COMMAND, TIMEOUT_MS).then((result) => {
++      shell.dispose();
++      if (stopped) return;
++      if (!result.ok) {
++        setAnswer({
++          problem: {
++            kind: "unreachable",
++            provider,
++            detail: result.reason ?? "",
++          },
++        });
++        return;
++      }
++      if (result.exitCode !== 0) {
++        setAnswer({ problem: ciProblem(provider, result.output, result.exitCode) });
++        return;
++      }
++      setAnswer({
++        value:
++          provider === "github"
++            ? parseGithubRunJobs(result.output)
++            : parseAzureTimeline(result.output),
++      });
++    });
++    return () => {
++      stopped = true;
++      shell.dispose();
++    };
++  }, []);
++
++  return answer;
++}
++
++/**
++ * Finds the Azure DevOps projects that build `repos` with the az sign-in, while `wanted`. A single
++ * match goes to `onFound` instead of the answer.
++ */
++export function useAzurePipelineLookup(
++  threadRef: ScopedThreadRef,
++  repos: ReadonlyArray<string>,
++  wanted: boolean,
++  onFound: (match: { readonly org: string; readonly project: string }) => void,
++) {
++  const { terminal } = useDockerTerminal(threadRef);
++  const [answer, setAnswer] = useState<CiAnswer<AzurePipelineLookup> | null>(null);
++  const start = useEffectEvent((slugs: string) => {
++    const env = findAzurePipelinesEnv(slugs.split(" "));
++    return env === null ? null : createDockerShell(terminal, env);
++  });
++  const finish = useEffectEvent((next: CiAnswer<AzurePipelineLookup>) => {
++    const only =
++      "value" in next && next.value.matches.length === 1 ? next.value.matches[0] : undefined;
++    if (only) onFound(only);
++    else setAnswer(next);
++  });
++  const key = repos.join(" ");
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks Azure DevOps once when the tab needs a project.
++  useEffect(() => {
++    if (!wanted) return;
++    const shell = start(key);
++    if (!shell) return;
++    let stopped = false;
++    void shell.run(RUN_ENV_COMMAND, ACTION_TIMEOUT_MS).then((result) => {
++      shell.dispose();
++      if (stopped) return;
++      if (!result.ok) {
++        finish({
++          problem: { kind: "unreachable", provider: "azure", detail: result.reason ?? "" },
++        });
++      } else if (result.exitCode !== 0) {
++        finish({ problem: ciProblem("azure", result.output, result.exitCode) });
++      } else {
++        finish({ value: parseAzurePipelineLookup(result.output) });
++      }
++    });
++    return () => {
++      stopped = true;
++      shell.dispose();
++      setAnswer(null);
++    };
++  }, [wanted, key]);
++
++  return answer;
++}
++
++/** Fetches Azure DevOps project names for a given org URL on demand. */
++export function useAzureProjects(threadRef: ScopedThreadRef) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  const [loading, setLoading] = useState(false);
++  const [projects, setProjects] = useState<ReadonlyArray<string>>([]);
++  const [error, setError] = useState<string | null>(null);
++
++  const load = async (orgRaw: string) => {
++    const env = azureProjectsEnv(orgRaw);
++    if (!env) {
++      setError(m(msg("Enter a valid Azure DevOps organization name or URL.")));
++      return;
++    }
++    setLoading(true);
++    setError(null);
++    const shell = createDockerShell(terminal, env);
++    const result = await shell.run(RUN_ENV_COMMAND, TIMEOUT_MS);
++    shell.dispose();
++    setLoading(false);
++    if (!result.ok) {
++      setError(result.reason ?? m(msg("Could not reach Azure DevOps.")));
++      return;
++    }
++    if (result.exitCode !== 0) {
++      const prob = ciProblem("azure", result.output, result.exitCode);
++      setError("detail" in prob && prob.detail ? prob.detail : m(msg("Could not list projects.")));
++      return;
++    }
++    setProjects(parseAzureProjects(result.output));
++  };
++
++  return { loading, projects, error, load };
++}
+diff --git a/apps/web/src/components/ci/useCiProblemText.ts b/apps/web/src/components/ci/useCiProblemText.ts
+new file mode 100644
+index 00000000..64f41edb
+--- /dev/null
++++ b/apps/web/src/components/ci/useCiProblemText.ts
+@@ -0,0 +1,80 @@
++import { useGT } from "gt-react";
++
++import type { CiProblem } from "./ciState";
++
++export interface CiProblemText {
++  readonly title: string;
++  readonly detail: string;
++  readonly raw: string;
++}
++
++/** Translates CLI failure categories into readable messages without losing raw CLI hints. */
++export function useCiProblemText() {
++  const gt = useGT();
++  return (problem: CiProblem): CiProblemText => {
++    if (problem.kind === "not-installed") {
++      return problem.provider === "github"
++        ? {
++            title: gt`GitHub CLI isn't installed`,
++            detail: gt`Install gh on this machine to see GitHub Actions runs.`,
++            raw: "",
++          }
++        : {
++            title: gt`Azure CLI isn't installed`,
++            detail: gt`Install az and the azure-devops extension to see Azure Pipelines runs.`,
++            raw: "",
++          };
++    }
++    if (problem.kind === "missing-extension") {
++      return {
++        title: gt`Azure DevOps extension missing`,
++        detail: gt`Run "az extension add --name azure-devops" on this machine, then try again.`,
++        raw: "",
++      };
++    }
++    if (problem.kind === "not-authenticated") {
++      return problem.provider === "github"
++        ? {
++            title: gt`GitHub CLI isn't signed in`,
++            detail: gt`Run "gh auth login" (or switch accounts with "gh auth switch"), then try again.`,
++            raw: problem.detail,
++          }
++        : {
++            title: gt`Azure CLI isn't signed in`,
++            detail: gt`Run "az login" or configure an Azure DevOps PAT, then try again.`,
++            raw: problem.detail,
++          };
++    }
++    if (problem.kind === "not-found") {
++      return problem.provider === "github"
++        ? {
++            title: gt`No GitHub repository found`,
++            detail: gt`Check Settings → Source control & issues if another GitHub account owns this repository.`,
++            raw: problem.detail,
++          }
++        : {
++            title: gt`Azure DevOps project not found`,
++            detail: gt`Check the organization URL and project name.`,
++            raw: problem.detail,
++          };
++    }
++    if (problem.kind === "unreachable") {
++      return {
++        title:
++          problem.provider === "github"
++            ? gt`Could not reach GitHub`
++            : gt`Could not reach Azure DevOps`,
++        detail: gt`Check your network or VPN connection and try again.`,
++        raw: problem.detail,
++      };
++    }
++    return {
++      title:
++        problem.provider === "github"
++          ? gt`Could not read GitHub Actions`
++          : gt`Could not read Azure Pipelines`,
++      detail: problem.detail || gt`The command exited with an error.`,
++      raw: "",
++    };
++  };
++}
+diff --git a/apps/web/src/lib/copyThreadReference.ts b/apps/web/src/lib/copyThreadReference.ts
+index 3205ec3d..30980d29 100644
+--- a/apps/web/src/lib/copyThreadReference.ts
++++ b/apps/web/src/lib/copyThreadReference.ts
+@@ -325,6 +325,7 @@ export function resolveActiveReferenceCopyTarget(
+       case "subagents":
+       case "docker":
+       case "kubernetes":
++      case "ci":
+       case "device":
+       case "terminal":
+       case "workflow-run":
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 8fbcb5d6..7082404f 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -32,6 +32,7 @@ const RIGHT_PANEL_KINDS = [
+   "subagents",
+   "docker",
+   "kubernetes",
++  "ci",
+   "issue",
+   "thread",
+   "linked-thread",
+@@ -98,6 +99,7 @@ export type RightPanelSurface =
+   | { id: "subagents"; kind: "subagents" }
+   | { id: "docker"; kind: "docker" }
+   | { id: "kubernetes"; kind: "kubernetes" }
++  | { id: "ci"; kind: "ci" }
+   /**
+    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
+    * the reference lives in the id so several issues can stay open as peer tabs.
+@@ -370,6 +372,8 @@ const singletonSurface = (
+       return { id: "docker", kind };
+     case "kubernetes":
+       return { id: "kubernetes", kind };
++    case "ci":
++      return { id: "ci", kind };
+     case "device":
+       return { id: "device", kind };
+   }
