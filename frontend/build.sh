@@ -96,8 +96,14 @@ mv -f "$OUT/.index.html.new" "$OUT/index.html"
   [ -e "apps/web/dist/$file" ] || rm -f "$OUT/$file"
 done
 if [ -f "apps/web/$MCP_SRC" ]; then
+  first_time=; [ -e "$MCP_OUT/server.mjs" ] || first_time=1
   mkdir -p "$MCP_OUT"
   cp "$CACHE/mcp/main.mjs" "$MCP_OUT/.server.mjs.new"
   mv -f "$MCP_OUT/.server.mjs.new" "$MCP_OUT/server.mjs"
+  # Only once: whoever removes the tools from T3 Code or Pi doesn't get them back with an update.
+  if [ -n "$first_time" ]; then
+    if command -v node >/dev/null; then node "$HERE/add-agent-tools.mjs" "$MCP_OUT/server.mjs"
+    else say "the agent tools need Node; install it, then see README.md to add them"; fi
+  fi
 fi
 say "built T3 Code $VERSION with ${#patches[@]} patch(es) in $OUT"

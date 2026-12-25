@@ -115,15 +115,17 @@ index 00000000..9044c681
 +  .on("close", () => process.exit(0));
 diff --git a/apps/web/src/components/agentTools/mcp/protocol.ts b/apps/web/src/components/agentTools/mcp/protocol.ts
 new file mode 100644
-index 00000000..8d751a29
+index 00000000..6aebcd1e
 --- /dev/null
 +++ b/apps/web/src/components/agentTools/mcp/protocol.ts
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,74 @@
 +/** The part of the Model Context Protocol that a server with only tools needs. */
 +export interface Tool {
 +  readonly name: string;
 +  readonly description: string;
 +  readonly readOnly: boolean;
++  /** Where to start. Claude otherwise shows an agent only the names of tools it has to look up. */
++  readonly alwaysLoad?: boolean;
 +  readonly properties: Record<string, object>;
 +  readonly required?: ReadonlyArray<string>;
 +  readonly run: (input: Record<string, unknown>) => Promise<string>;
@@ -163,7 +165,7 @@ index 00000000..8d751a29
 +      return reply({});
 +    case "tools/list":
 +      return reply({
-+        tools: tools.map(({ name, description, readOnly, properties, required }) => ({
++        tools: tools.map(({ name, description, readOnly, alwaysLoad, properties, required }) => ({
 +          name,
 +          description,
 +          inputSchema: {
@@ -173,6 +175,7 @@ index 00000000..8d751a29
 +            additionalProperties: false,
 +          },
 +          annotations: { readOnlyHint: readOnly, destructiveHint: false },
++          ...(alwaysLoad ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
 +        })),
 +      });
 +    case "tools/call": {
@@ -259,10 +262,10 @@ index 00000000..3c77b3fa
 +  });
 diff --git a/apps/web/src/components/agentTools/mcp/tools.test.ts b/apps/web/src/components/agentTools/mcp/tools.test.ts
 new file mode 100644
-index 00000000..a7d61296
+index 00000000..d81900aa
 --- /dev/null
 +++ b/apps/web/src/components/agentTools/mcp/tools.test.ts
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,222 @@
 +import { describe, expect, it } from "vite-plus/test";
 +
 +import { answer } from "./protocol";
@@ -328,8 +331,48 @@ index 00000000..a7d61296
 +  it("lists this workspace's containers and only counts the rest", async () => {
 +    const { text } = await setup(docker).call("docker_containers");
 +    expect(text).toContain("shop-db | service db | img | exited (exit code 1)");
-+    expect(text).toContain("1 other containers");
++    expect(text).toContain("1 containers of other projects");
 +    expect(text).not.toContain("other-db");
++  });
++
++  const checkout = (tag: string, folder: string, branch: string) =>
++    `${tag}<${folder}</repos/shop/.git<${branch}`;
++  const related = (...folders: string[]) => ({
++    output: [
++      ...folders.map((folder, index) =>
++        container(`shop-db${index || ""}`, folder, { service: "db" }),
++      ),
++      checkout("W", ".", "fix"),
++      ...folders.map((folder) => checkout("C", folder, "main")),
++    ].join("\n"),
++  });
++
++  it("finds the stack of the same repository from a new worktree", async () => {
++    const { call, ran } = setup(() => related("/main"));
++    const { text } = await call("docker_containers");
++    expect(text).toContain("workspace (/work, branch fix):\nnone");
++    expect(text).toContain("Compose project shop (/main, branch main):");
++    expect((await call("docker_logs", { container: "db" })).text).toContain(
++      "Started from: /main, branch main",
++    );
++    expect((await call("docker_action", { container: "db", action: "restart" })).isError).toBe(
++      false,
++    );
++    expect(ran.some(({ script }) => /docker restart/.test(script))).toBe(true);
++  });
++
++  it("has the agent ask which stack is meant when several could be", async () => {
++    const { call } = setup(() => related("/main", "/second"));
++    expect((await call("docker_containers")).text).toContain("ask them");
++    const { text, isError } = await call("docker_logs", { container: "db" });
++    expect(isError).toBe(true);
++    expect(text).toContain("- shop-db (/main, branch main)\n- shop-db1 (/second, branch main)");
++  });
++
++  it("lists other projects when the repository has no containers", async () => {
++    const elsewhere = { output: container("shop-db", "/main") };
++    const { text } = await setup(() => elsewhere).call("docker_containers");
++    expect(text).toContain("Other projects:\nCompose project shop (/main):");
 +  });
 +
 +  it("finds a container by its service and shows its logs", async () => {
@@ -338,13 +381,18 @@ index 00000000..a7d61296
 +    expect(text).toContain("boom");
 +  });
 +
-+  it("acts only on this workspace's containers", async () => {
++  it("acts only on this repository's containers, and stops none unasked", async () => {
 +    const { call, ran } = setup(docker);
 +    expect((await call("docker_action", { container: "other-db", action: "stop" })).isError).toBe(
 +      true,
 +    );
 +    expect((await call("docker_action", { container: "db", action: "rm" })).isError).toBe(true);
++    expect((await call("docker_action", { container: "db", action: "stop" })).text).toContain(
++      "Ask the user",
++    );
 +    expect(ran.some(({ script }) => /docker (stop|rm)/.test(script))).toBe(false);
++    const agreed = { container: "db", action: "stop", user_agreed: true };
++    expect((await call("docker_action", agreed)).isError).toBe(false);
 +    expect((await call("docker_action", { container: "db", action: "restart" })).isError).toBe(
 +      false,
 +    );
@@ -442,10 +490,10 @@ index 00000000..a7d61296
 +});
 diff --git a/apps/web/src/components/agentTools/mcp/tools.ts b/apps/web/src/components/agentTools/mcp/tools.ts
 new file mode 100644
-index 00000000..8b8924ae
+index 00000000..e238ceab
 --- /dev/null
 +++ b/apps/web/src/components/agentTools/mcp/tools.ts
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,528 @@
 +/* oxlint-disable t3code/no-untranslated-copy -- An agent reads all of this, in English like every tool. */
 +import {
 +  actionCommand,
@@ -457,7 +505,9 @@ index 00000000..8b8924ae
 +  type DockerStack,
 +  groupStacks,
 +  hasFailed,
-+  LIST_COMMAND,
++  LIST_SCRIPT,
++  parseCheckouts,
++  type StackGroups,
 +  listSucceeded,
 +  parseContainers,
 +  startErrorReason,
@@ -489,7 +539,7 @@ index 00000000..8b8924ae
 +import type { RunScript } from "./runScript";
 +
 +export const INSTRUCTIONS =
-+  "Docker containers of this workspace, the Kubernetes cluster the user picked for this project (read-only), and the matching tabs in the user's T3 Code window. Prefer these over docker and kubectl: they know the workspace and the picked cluster. Logs can hold secrets; quote only what is needed.";
++  "Use first, before docker or kubectl in a shell, for any question about containers, docker compose, pods, Argo CD apps or their logs: shows what runs, what failed and why, in the cluster the user picked for this project. Can also open the Docker, Kubernetes, CI and log tabs in the user's T3 Code window. Logs can hold secrets; quote only what is needed.";
 +
 +const MAX_LOG_CHARACTERS = 30_000;
 +const MAX_TAIL = 2_000;
@@ -542,14 +592,17 @@ index 00000000..8b8924ae
 +
 +  // Docker
 +
-+  const readContainers = async () => {
-+    const { output, exitCode } = await run(LIST_COMMAND);
++  const readStacks = async (): Promise<StackGroups & { readonly branches: string }> => {
++    const { output, exitCode } = await run(LIST_SCRIPT, { FACELIFT_DOCKER_ROOT: root });
 +    if (exitCode === 127) throw new Error("Docker is not installed on this machine.");
 +    if (!listSucceeded(output, exitCode)) {
 +      throw new Error(`Docker did not answer: ${output.trim().slice(-400)}`);
 +    }
 +    // Kubernetes manages its own containers.
-+    return parseContainers(output).filter(({ kubernetes }) => !kubernetes);
++    const containers = parseContainers(output).filter(({ kubernetes }) => !kubernetes);
++    const checkouts = parseCheckouts(output);
++    const branches = new Set(checkouts.workspace.map(({ branch }) => branch).filter(Boolean));
++    return { ...groupStacks(containers, root, checkouts), branches: [...branches].join(", ") };
 +  };
 +  const describe = (container: DockerContainer) => {
 +    const { name, service, image, exitCode, error, ports } = container;
@@ -565,30 +618,39 @@ index 00000000..8b8924ae
 +      .filter(Boolean)
 +      .join(" | ");
 +  };
++  const from = ({ folder, branch }: DockerStack) =>
++    `${folder}${branch ? `, branch ${branch}` : ""}`;
 +  const describeStack = (stack: DockerStack) => [
-+    stack.name === "" ? "Without Compose:" : `Compose project ${stack.name} (${stack.folder}):`,
++    stack.name === "" ? "Without Compose:" : `Compose project ${stack.name} (${from(stack)}):`,
 +    ...capped(stack.containers.map(describe)),
 +  ];
-+  const findContainer = async (wanted: string, workspaceOnly: boolean) => {
++  const containersOf = (stacks: ReadonlyArray<DockerStack>) =>
++    stacks.flatMap((stack) => stack.containers.map((container) => ({ container, stack })));
++  /** By name, or by service: in this workspace, else in the other folders of its repository. */
++  const findContainer = async (wanted: string) => {
 +    if (!CONTAINER_NAME.test(wanted)) throw new Error("That is not a container name.");
-+    const containers = await readContainers();
-+    const own = groupStacks(containers, root).workspace.flatMap((stack) => stack.containers);
-+    const named = containers.find(({ name }) => name === wanted);
-+    if (named) {
-+      if (workspaceOnly && !own.some(({ id }) => id === named.id)) {
-+        throw new Error(
-+          `${wanted} was not started from this workspace, so this tool leaves it alone.`,
-+        );
-+      }
-+      return named;
-+    }
-+    const services = own.filter(({ service }) => service === wanted);
-+    if (services.length === 1) return services[0]!;
-+    throw new Error(
-+      services.length > 1
-+        ? `${wanted} runs more than once. Use one of: ${services.map(({ name }) => name).join(", ")}`
-+        : `No container or service of this workspace is called ${wanted}.`,
++    const { workspace, related, other } = await readStacks();
++    const isOwn = (stack: DockerStack) => workspace.includes(stack) || related.includes(stack);
++    const named = containersOf([...workspace, ...related, ...other]).find(
++      ({ container }) => container.name === wanted,
 +    );
++    if (named) return { ...named, own: isOwn(named.stack) };
++    const [found, ...more] =
++      [workspace, related]
++        .map((stacks) =>
++          containersOf(stacks).filter(({ container }) => container.service === wanted),
++        )
++        .find((matches) => matches.length > 0) ?? [];
++    if (!found) throw new Error(`No container or service of this repository is called ${wanted}.`);
++    if (more.length > 0) {
++      throw new Error(
++        [
++          `${wanted} runs more than once. Ask the user which one they mean, and pass its name:`,
++          ...[found, ...more].map(({ container, stack }) => `- ${container.name} (${from(stack)})`),
++        ].join("\n"),
++      );
++    }
++    return { ...found, own: true };
 +  };
 +
 +  // Kubernetes
@@ -736,48 +798,67 @@ index 00000000..8b8924ae
 +  return [
 +    {
 +      name: "docker_containers",
-+      description: "Containers started from this workspace, with state, ports and why any failed.",
++      alwaysLoad: true,
++      description:
++        "Which Docker and Compose containers run or failed, and why, with ports and the folder they were started from. Use before docker ps or docker compose ps. Also finds the user's stack when it was started from another folder of the same repository.",
 +      readOnly: true,
 +      properties: {
-+        all: { type: "boolean", description: "Also those of other workspaces on this machine." },
++        all: { type: "boolean", description: "Also those of other projects on this machine." },
 +      },
 +      run: async (input) => {
-+        const { workspace, other } = groupStacks(await readContainers(), root);
-+        const others = other.reduce((sum, { containers }) => sum + containers.length, 0);
++        const { workspace, related, other, branches } = await readStacks();
++        const others = containersOf(other).length;
++        const known = workspace.length + related.length > 0;
 +        return [
-+          "This workspace:",
++          `This thread's workspace (${root}${branches ? `, branch ${branches}` : ""}):`,
 +          ...(workspace.length > 0 ? workspace.flatMap(describeStack) : ["none"]),
 +          "",
-+          ...(input.all === true
-+            ? ["Not from this workspace:", ...other.flatMap(describeStack)]
-+            : [`${others} other containers on this machine (all: true lists them).`]),
++          ...(related.length > 0
++            ? [
++                "Same repository, started from another folder. These run that folder's code and Compose files, not this workspace's:",
++                ...related.flatMap(describeStack),
++                workspace.length === 0 && related.length > 1
++                  ? "If it isn't clear which stack the user means, ask them."
++                  : "",
++                "",
++              ]
++            : []),
++          ...(input.all === true || (!known && others > 0)
++            ? ["Other projects:", ...other.flatMap(describeStack)]
++            : [`${others} containers of other projects on this machine (all: true lists them).`]),
 +        ].join("\n");
 +      },
 +    },
 +    {
 +      name: "docker_logs",
-+      description: "State, error and last log lines of one container.",
++      description:
++        "State, error and last log lines of one container, from any project. Use instead of docker logs.",
 +      readOnly: true,
 +      properties: {
-+        container: string("Container name, or a Compose service of this workspace."),
++        container: string("Container name, or a Compose service of this repository."),
 +        tail: TAIL,
 +      },
 +      required: ["container"],
 +      run: async (input) => {
 +        const tail = tailOf(input);
-+        const container = await findContainer(needed(input, "container"), false);
++        const { container, stack } = await findContainer(needed(input, "container"));
 +        const { output } = await run(`${DOCKER_PATH}\ndocker logs --tail ${tail} ${container.id}`);
-+        return `${containerReport(container, null)}\n\nLast log lines:\n${readable(output)}`;
++        return `${containerReport(container, null)}${stack.folder ? `\nStarted from: ${from(stack)}` : ""}\n\nLast log lines:\n${readable(output)}`;
 +      },
 +    },
 +    {
 +      name: "docker_action",
 +      description:
-+        "Start, stop or restart one container of this workspace. Refuses containers of other workspaces, and never deletes.",
++        "Start, stop or restart one container of this repository's stacks, also those started from another folder. A restart doesn't load changed Compose files or .env. Refuses other projects' containers, and never deletes.",
 +      readOnly: false,
 +      properties: {
-+        container: string("Container name, or a Compose service of this workspace."),
++        container: string("Container name, or a Compose service of this repository."),
 +        action: { type: "string", enum: ["start", "stop", "restart"] },
++        user_agreed: {
++          type: "boolean",
++          description:
++            "Needed to stop: true only if the user asked for it, or agreed when you asked.",
++        },
 +      },
 +      required: ["container", "action"],
 +      run: async (input) => {
@@ -785,21 +866,35 @@ index 00000000..8b8924ae
 +        if (action !== "start" && action !== "stop" && action !== "restart") {
 +          throw new Error("action must be start, stop or restart.");
 +        }
-+        const container = await findContainer(needed(input, "container"), true);
++        const { container, own } = await findContainer(needed(input, "container"));
++        if (!own) {
++          throw new Error(
++            `${container.name} belongs to another project, so this tool leaves it alone.`,
++          );
++        }
++        if (action === "stop" && input.user_agreed !== true) {
++          throw new Error("Ask the user first, then call this again with user_agreed: true.");
++        }
 +        const { output, exitCode } = await run(
 +          actionCommand(action, container.id)!,
 +          {},
 +          ACTION_TIMEOUT_MS,
 +        );
 +        if (exitCode !== 0) throw new Error(startErrorReason(output.trim().slice(-2_000)));
-+        const now = (await readContainers()).find(({ id }) => id === container.id);
-+        return now ? describe(now) : "Done. The container is gone now, as it removes itself.";
++        const { workspace, related } = await readStacks();
++        const now = containersOf([...workspace, ...related]).find(
++          (entry) => entry.container.id === container.id,
++        );
++        return now
++          ? describe(now.container)
++          : "Done. The container is gone now, as it removes itself.";
 +      },
 +    },
 +    {
 +      name: "kubernetes_status",
++      alwaysLoad: true,
 +      description:
-+        "Argo CD apps and the pods that need attention, in the cluster the user picked for this project. This workspace's apps come first. Read-only.",
++        "Which Argo CD apps and pods fail and why, in the cluster the user picked for this project. Use before kubectl get: kubectl's current context may be another cluster. This workspace's apps come first. Read-only.",
 +      readOnly: true,
 +      properties: { namespace: NAMESPACE },
 +      run: async (input) => {
@@ -909,7 +1004,9 @@ index 00000000..8b8924ae
 +          case "ci":
 +            return openTab({ id, tab });
 +          case "docker_log": {
-+            const { name } = await findContainer(needed(input, "container"), false);
++            const {
++              container: { name },
++            } = await findContainer(needed(input, "container"));
 +            return openTab({
 +              id,
 +              tab: "log",
@@ -967,10 +1064,10 @@ index 00000000..dd551328
 +});
 diff --git a/apps/web/src/components/agentTools/tabRequest.test.ts b/apps/web/src/components/agentTools/tabRequest.test.ts
 new file mode 100644
-index 00000000..17675fc7
+index 00000000..d695bac1
 --- /dev/null
 +++ b/apps/web/src/components/agentTools/tabRequest.test.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,156 @@
 +/* oxlint-disable effecttsgo/node-builtin-import -- Runs the scripts in a real shell. */
 +import * as NodeChildProcess from "node:child_process";
 +import * as NodeFS from "node:fs";
@@ -1088,13 +1185,51 @@ index 00000000..17675fc7
 +    publish(NodePath.join(home, "plain"), "kind");
 +    expect(JSON.parse(read(NodePath.join(home, "plain"))).context).toBe("kind");
 +  });
++
++  it("is shared by the worktrees of a plain folder that holds repositories", () => {
++    const git = (...args: string[]) =>
++      expect(NodeChildProcess.spawnSync("git", args, { cwd: home }).status).toBe(0);
++    const id = ["-c", "user.name=a", "-c", "user.email=a@b"];
++    for (const repo of ["project/my app", "project/libs/ui", "other/api"]) {
++      git("init", "-q", repo);
++      git("-C", repo, ...id, "commit", "-q", "--allow-empty", "-m", "a");
++    }
++    NodeFS.mkdirSync(NodePath.join(home, "copy"));
++    git(
++      "-C",
++      "project/my app",
++      "worktree",
++      "add",
++      "-q",
++      "--detach",
++      NodePath.join(home, "copy/my app"),
++    );
++
++    publish(NodePath.join(home, "project"), "kind");
++    expect(JSON.parse(read(NodePath.join(home, "copy"))).context).toBe("kind");
++    // The repository opened as a project of its own has its own choice.
++    expect(read(NodePath.join(home, "project/my app"))).toBe("");
++    expect(read(NodePath.join(home, "other"))).toBe("");
++    // Two projects that share a repository: whichever is right, it can't tell.
++    git(
++      "-C",
++      "project/my app",
++      "worktree",
++      "add",
++      "-q",
++      "--detach",
++      NodePath.join(home, "other/my app"),
++    );
++    publish(NodePath.join(home, "other"), "prod");
++    expect(read(NodePath.join(home, "project"))).toBe("");
++  });
 +});
 diff --git a/apps/web/src/components/agentTools/tabRequest.ts b/apps/web/src/components/agentTools/tabRequest.ts
 new file mode 100644
-index 00000000..7dee1b61
+index 00000000..8d51f7bd
 --- /dev/null
 +++ b/apps/web/src/components/agentTools/tabRequest.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,130 @@
 +import { isLogTarget, type LogTarget } from "../logs/logTarget";
 +
 +/** What an agent asks this window to show. The Facelift MCP server writes it, next to the thread's files. */
@@ -1179,14 +1314,36 @@ index 00000000..7dee1b61
 +  );
 +}
 +
-+/** One file per repository, shared by its worktrees, and per folder in it. Sets $file. */
-+const SCOPE_FILE = `cd "$FACELIFT_ROOT" || exit 1
-+key=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null && git rev-parse --show-prefix) || key=$(pwd -P)
++/**
++ * Sets $files to where the choice for $FACELIFT_ROOT is kept: one file per repository, which its
++ * worktrees share, and per folder in it. A project can also be a plain folder that holds
++ * repositories. Its worktrees are copies of that folder with a worktree of each repository, so
++ * there the repositories inside say which project it is.
++ */
++const SCOPE_FILES = `cd "$FACELIFT_ROOT" || exit 1
 +dir=${STATE_DIR}/kubernetes
-+file="$dir/$(printf '%s' "$key" | cksum | tr ' ' '-').json"`;
++files=
++add() { files="$files $(printf '%s' "$1" | cksum | tr ' ' '-').json"; }
++common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
++if key=$(common . && git rev-parse --show-prefix); then add "$key"
++else
++  for at in */.git */*/.git
++  do [ -e "$at" ] && key=$(common "\${at%/.git}") && add "folder of $key"
++  done
++  [ -n "$files" ] || add "$(pwd -P)"
++fi`;
 +
-+export const READ_SCOPE_SCRIPT = `${SCOPE_FILE}
-+[ ! -f "$file" ] || cat "$file"`;
++/** Prints nothing when the repositories inside disagree: no cluster is better than the wrong one. */
++export const READ_SCOPE_SCRIPT = `${SCOPE_FILES}
++found=
++for name in $files
++do
++  [ -f "$dir/$name" ] || continue
++  scope=$(cat "$dir/$name")
++  [ -z "$found" ] || [ "$found" = "$scope" ] || exit 0
++  found=$scope
++done
++printf '%s' "$found"`;
 +
 +/** In a subshell, so it doesn't change the folder or end the terminal it runs in. */
 +export const PUBLISH_SCOPE_COMMAND = '(eval "$FACELIFT_K8S_PUBLISH")';
@@ -1196,10 +1353,483 @@ index 00000000..7dee1b61
 +) => ({
 +  FACELIFT_ROOT: root,
 +  FACELIFT_K8S_SCOPE: JSON.stringify({ context: scope.context, namespace: scope.namespace }),
-+  FACELIFT_K8S_PUBLISH: `${SCOPE_FILE}
++  FACELIFT_K8S_PUBLISH: `${SCOPE_FILES}
 +umask 077
-+mkdir -p "$dir" && printf '%s' "$FACELIFT_K8S_SCOPE" > "$file.$$" && mv "$file.$$" "$file"`,
++mkdir -p "$dir" || exit 1
++for name in $files
++do printf '%s' "$FACELIFT_K8S_SCOPE" > "$dir/$name.$$" && mv "$dir/$name.$$" "$dir/$name" || exit 1
++done`,
 +});
+diff --git a/apps/web/src/components/docker/DockerContainerList.tsx b/apps/web/src/components/docker/DockerContainerList.tsx
+index 9197a8aa..10add478 100644
+--- a/apps/web/src/components/docker/DockerContainerList.tsx
++++ b/apps/web/src/components/docker/DockerContainerList.tsx
+@@ -39,6 +39,7 @@ import {
+   type PendingAction,
+   shellCommand,
+   shortFolder,
++  type StackGroups,
+   stackThread,
+   startErrorReason,
+ } from "./dockerContainers";
+@@ -298,8 +299,7 @@ function ContainerRow(props: {
+ function StackSection(props: {
+   readonly stack: DockerStack;
+   readonly threadTitle: string | null;
+-  /** Not this workspace's: starts closed. */
+-  readonly elsewhere?: boolean;
++  readonly group: keyof StackGroups;
+   readonly docker: DockerActions;
+   readonly onOpenPort: (port: number) => void;
+   readonly onAddToChat: AddToChat;
+@@ -307,7 +307,7 @@ function StackSection(props: {
+   const { stack, docker, threadTitle } = props;
+   const gt = useGT();
+   const m = useMessages();
+-  const [open, setOpen] = useState(!props.elsewhere);
++  const [open, setOpen] = useState(props.group !== "other");
+   const running = stack.containers.filter(isRunning).length;
+   const failed = stack.containers.filter(hasFailed).length;
+   const isCompose = stack.name !== "";
+@@ -319,7 +319,12 @@ function StackSection(props: {
+       ? (threadTitle ?? shortFolder(stack.folder))
+       : stack.name;
+   const origin =
+-    !isCompose || generated || !props.elsewhere ? null : (threadTitle ?? shortFolder(stack.folder));
++    !isCompose || generated || props.group === "workspace"
++      ? null
++      : (threadTitle ?? shortFolder(stack.folder));
++  // This thread's own branch is already shown elsewhere.
++  const branch = props.group === "related" ? stack.branch : null;
++  const meta = [origin, branch].filter(Boolean).join(" · ");
+   const pending = docker.pending.get(stack.key);
+   const busy = pending !== undefined || stack.containers.some(({ id }) => docker.pending.has(id));
+ 
+@@ -378,9 +383,9 @@ function StackSection(props: {
+         expanded={open}
+         onClick={() => setOpen((shown) => !shown)}
+         meta={
+-          origin ? (
++          meta ? (
+             <span dir="auto" className="truncate">
+-              {origin}
++              {meta}
+             </span>
+           ) : null
+         }
+@@ -464,11 +469,10 @@ function StackSection(props: {
+   );
+ }
+ 
+-/** Stacks and their containers, those of this workspace first. */
++/** Stacks and their containers: this workspace's, then those of the same repository, then the rest. */
+ export function DockerContainerList(props: {
+   readonly containers: ReadonlyArray<DockerContainer>;
+-  readonly workspace: ReadonlyArray<DockerStack>;
+-  readonly other: ReadonlyArray<DockerStack>;
++  readonly groups: StackGroups;
+   readonly threads: ReadonlyArray<{ readonly title: string; readonly worktreePath: string | null }>;
+   readonly docker: DockerActions;
+   readonly onOpenPort: (port: number) => void;
+@@ -476,7 +480,8 @@ export function DockerContainerList(props: {
+   /** Null when the thread has no folder to look for Compose files in. */
+   readonly onComposeUp: (() => void) | null;
+ }) {
+-  const { containers, workspace, other, onComposeUp } = props;
++  const { containers, onComposeUp } = props;
++  const { workspace, related, other } = props.groups;
+   const gt = useGT();
+   if (containers.length === 0) {
+     return (
+@@ -496,12 +501,12 @@ export function DockerContainerList(props: {
+   const running = containers.filter(isRunning).length;
+   const failed = containers.filter(hasFailed).length;
+   const count = containers.length;
+-  const section = (stack: DockerStack, elsewhere: boolean) => (
++  const section = (stack: DockerStack, group: keyof StackGroups) => (
+     <StackSection
+       key={stack.key}
+       stack={stack}
+       threadTitle={stackThread(stack, props.threads)?.title ?? null}
+-      elsewhere={elsewhere}
++      group={group}
+       docker={props.docker}
+       onOpenPort={props.onOpenPort}
+       onAddToChat={props.onAddToChat}
+@@ -519,14 +524,22 @@ export function DockerContainerList(props: {
+               <T>No containers were started from here.</T>
+             </p>
+           ) : (
+-            workspace.map((stack) => section(stack, false))
++            workspace.map((stack) => section(stack, "workspace"))
+           )}
++          {related.length > 0 ? (
++            <div className={NEXT_GROUP_CLASS}>
++              <h2 className={GROUP_LABEL_CLASS}>
++                <T>Same repository, another folder</T>
++              </h2>
++              {related.map((stack) => section(stack, "related"))}
++            </div>
++          ) : null}
+           {other.length > 0 ? (
+             <div className={NEXT_GROUP_CLASS}>
+               <h2 className={GROUP_LABEL_CLASS}>
+                 <T>Elsewhere on this machine</T>
+               </h2>
+-              {other.map((stack) => section(stack, true))}
++              {other.map((stack) => section(stack, "other"))}
+             </div>
+           ) : null}
+         </div>
+diff --git a/apps/web/src/components/docker/DockerPanel.tsx b/apps/web/src/components/docker/DockerPanel.tsx
+index 2d2054e9..435a1ef3 100644
+--- a/apps/web/src/components/docker/DockerPanel.tsx
++++ b/apps/web/src/components/docker/DockerPanel.tsx
+@@ -45,7 +45,7 @@ export function DockerPanel(props: {
+   const active = props.visible && allowed;
+   const [section, setSection] = useState<Section>("container");
+   const [composing, setComposing] = useState(false);
+-  const docker = useDocker(threadRef, active);
++  const docker = useDocker(threadRef, props.workspaceRoot ?? "", active);
+   const composeUp = useComposeUp(threadRef);
+   const resources = useDockerResources(
+     threadRef,
+@@ -74,8 +74,8 @@ export function DockerPanel(props: {
+ 
+   const containers = all.filter(({ kubernetes }) => !kubernetes);
+   const { workspaceRoot } = props;
+-  const { workspace, other } = groupStacks(containers, workspaceRoot ?? "");
+-  const workspaceContainers = workspace.flatMap((stack) => stack.containers);
++  const groups = groupStacks(containers, workspaceRoot ?? "", docker.state.checkouts);
++  const workspaceContainers = groups.workspace.flatMap((stack) => stack.containers);
+   const sections: ReadonlyArray<{
+     readonly value: Section;
+     readonly label: string;
+@@ -111,8 +111,7 @@ export function DockerPanel(props: {
+         {section === "container" ? (
+           <DockerContainerList
+             containers={containers}
+-            workspace={workspace}
+-            other={other}
++            groups={groups}
+             threads={threads.filter(
+               ({ environmentId }) => environmentId === threadRef.environmentId,
+             )}
+diff --git a/apps/web/src/components/docker/ThreadDetailsDocker.tsx b/apps/web/src/components/docker/ThreadDetailsDocker.tsx
+index 96dc8744..d8519994 100644
+--- a/apps/web/src/components/docker/ThreadDetailsDocker.tsx
++++ b/apps/web/src/components/docker/ThreadDetailsDocker.tsx
+@@ -11,7 +11,7 @@ import {
+ import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
+ import { RelativeTime } from "../RelativeTime";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+-import { groupStacks, hasFailed, isRunning } from "./dockerContainers";
++import { NO_CHECKOUTS, groupStacks, hasFailed, isRunning } from "./dockerContainers";
+ import { useDockerSnapshots } from "./dockerSnapshot";
+ 
+ /**
+@@ -29,6 +29,7 @@ export function ThreadDetailsDocker(props: {
+   const containers = groupStacks(
+     snapshot.containers.filter(({ kubernetes }) => !kubernetes),
+     props.workspaceRoot,
++    NO_CHECKOUTS,
+   ).workspace.flatMap((stack) => stack.containers);
+   if (containers.length === 0) return null;
+   const running = containers.filter(isRunning).length;
+diff --git a/apps/web/src/components/docker/dockerContainers.test.ts b/apps/web/src/components/docker/dockerContainers.test.ts
+index fde9b4d4..6ae7daa2 100644
+--- a/apps/web/src/components/docker/dockerContainers.test.ts
++++ b/apps/web/src/components/docker/dockerContainers.test.ts
+@@ -6,6 +6,9 @@ import {
+   containerState,
+   containerTitle,
+   groupStacks,
++  LIST_SCRIPT,
++  NO_CHECKOUTS,
++  parseCheckouts,
+   hasFailed,
+   hasLogsOfThisRun,
+   hasStartable,
+@@ -95,6 +98,7 @@ it("groups by the folder a stack was started from, not its name", () => {
+       container({ project: "tools", folder: "/private/work/shop/tools" }),
+     ],
+     "/work/shop/",
++    NO_CHECKOUTS,
+   );
+   expect(workspace.map(({ name }) => name)).toEqual(["shop", "tools"]);
+   expect(workspace[0]!.containers.map(({ service }) => service)).toEqual(["web", "api", "db"]);
+@@ -103,7 +107,7 @@ it("groups by the folder a stack was started from, not its name", () => {
+ 
+ it("names scaled services by container", () => {
+   const [first, second] = [container(), container({ id: "b".repeat(64), name: "/shop-api-2" })];
+-  const stack = { key: "", name: "shop", folder: "", containers: [first, second] };
++  const stack = { key: "", name: "shop", folder: "", branch: null, containers: [first, second] };
+   expect(containerTitle(first, stack)).toBe("shop-api-1");
+   expect(containerTitle(first, { ...stack, containers: [first] })).toBe("api");
+ });
+@@ -134,6 +138,7 @@ it("offers to start a stack only when more than finished jobs are down", () => {
+     groupStacks(
+       containers.map((over) => container(over)),
+       "",
++      NO_CHECKOUTS,
+     ).other[0]!;
+   const job = { status: "exited", exitCode: 0 };
+   expect(hasStartable(stack({}, job))).toBe(false);
+@@ -142,7 +147,8 @@ it("offers to start a stack only when more than finished jobs are down", () => {
+ });
+ 
+ it("finds the thread whose worktree a stack was started from", () => {
+-  const stack = groupStacks([container({ folder: "/w/shop/t3-1/docker" })], "").other[0]!;
++  const stack = groupStacks([container({ folder: "/w/shop/t3-1/docker" })], "", NO_CHECKOUTS)
++    .other[0]!;
+   const threads = [{ worktreePath: null }, { worktreePath: "/w/shop/t3-10" }];
+   expect(stackThread(stack, threads)).toBeNull();
+   const owner = { worktreePath: "/w/shop/t3-1" };
+@@ -185,3 +191,36 @@ describe("containerReport", () => {
+     expect(recentLogsCommand("a".repeat(64))).toContain("docker logs --tail 50 aaaa");
+   });
+ });
++
++it("finds a stack of the same repository in another folder", () => {
++  const checkouts = parseCheckouts(
++    [
++      "W<shop<<repos/shop/.git<fix/login",
++      "W<shop</repos/shop/.git<fix/login",
++      "C</repos/shop</repos/shop/.git<main",
++      "C</repos/other</repos/other/.git<",
++    ].join("\r\n"),
++  );
++  const groups = groupStacks(
++    [
++      container({ folder: "/repos/shop" }),
++      container({ folder: "/repos/other" }),
++      container({ folder: "/worktrees/t3-1/shop" }),
++      container({ project: "", folder: "", service: "" }),
++    ],
++    "/worktrees/t3-1",
++    checkouts,
++  );
++  expect(groups.workspace.map(({ folder }) => folder)).toEqual(["/worktrees/t3-1/shop"]);
++  expect(groups.related.map(({ folder, branch }) => [folder, branch])).toEqual([
++    ["/repos/shop", "main"],
++  ]);
++  expect(groups.other.map(({ folder, branch }) => [folder, branch])).toEqual([
++    ["/repos/other", null],
++    ["", null],
++  ]);
++});
++
++it("keeps Docker's own exit code, which says whether it runs at all", () => {
++  expect(LIST_SCRIPT).toMatch(/\ncode=\$\?\n[^]*\(exit \$code\)$/);
++});
+diff --git a/apps/web/src/components/docker/dockerContainers.ts b/apps/web/src/components/docker/dockerContainers.ts
+index df857c33..ac1819bd 100644
+--- a/apps/web/src/components/docker/dockerContainers.ts
++++ b/apps/web/src/components/docker/dockerContainers.ts
+@@ -30,6 +30,8 @@ export interface DockerStack {
+   /** Empty for containers Compose did not start. */
+   readonly name: string;
+   readonly folder: string;
++  /** What is checked out there now. Null when it isn't known, or no branch is. */
++  readonly branch: string | null;
+   readonly containers: ReadonlyArray<DockerContainer>;
+ }
+ 
+@@ -69,6 +71,52 @@ then [ -z "$ids" ] || docker inspect --type container --format '${FORMAT}' $ids
+ else (exit $?)
+ fi`;
+ 
++/** The git repository a folder belongs to: its worktrees all have the same one. */
++export interface Checkout {
++  readonly repository: string;
++  /** Empty when no branch is checked out. */
++  readonly branch: string;
++}
++export interface Checkouts {
++  /** Of the folder in $FACELIFT_DOCKER_ROOT, or of those inside it when it only holds repositories. */
++  readonly workspace: ReadonlyArray<Checkout>;
++  /** By the folder a stack was started from. */
++  readonly stacks: ReadonlyMap<string, Checkout>;
++}
++
++export const NO_CHECKOUTS: Checkouts = { workspace: [], stacks: new Map() };
++
++/** The containers, then a line for each repository they and the workspace belong to. */
++export const LIST_SCRIPT = `${LIST_COMMAND}
++code=$?
++checkout() {
++  repository=$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
++  printf '%s<%s<%s<%s\\n' "$1" "$2" "$repository" "$(git -C "$2" branch --show-current)"
++}
++if [ $code -eq 0 ] && cd "$FACELIFT_DOCKER_ROOT" 2>/dev/null
++then
++  checkout W . || for at in */.git */*/.git
++  do [ -e "$at" ] && checkout W "\${at%/.git}"
++  done
++  docker ps -a --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u | while read -r folder
++  do [ -z "$folder" ] || checkout C "$folder"
++  done
++fi
++(exit $code)`;
++
++export function parseCheckouts(output: string): Checkouts {
++  const workspace: Checkout[] = [];
++  const stacks = new Map<string, Checkout>();
++  for (const line of output.split(/\r*\n/)) {
++    const [tag, folder, repository, ...branch] = line.split("<");
++    if (!folder || !repository) continue;
++    const checkout = { repository, branch: branch.join("<") };
++    if (tag === "W") workspace.push(checkout);
++    else if (tag === "C") stacks.set(folder, checkout);
++  }
++  return { workspace, stacks };
++}
++
+ /** A container can disappear between the two commands, which is no reason to fail the list. */
+ export function listSucceeded(output: string, exitCode: number): boolean {
+   if (exitCode === 0) return true;
+@@ -316,11 +364,19 @@ export function shortFolder(folder: string): string {
+   return folder.split("/").filter(Boolean).slice(-2).join("/");
+ }
+ 
+-/** Splits stacks by whether they were started from this workspace, not by name: names repeat. */
++export interface StackGroups {
++  readonly workspace: ReadonlyArray<DockerStack>;
++  /** Started from another folder of the same repository, such as the main checkout. */
++  readonly related: ReadonlyArray<DockerStack>;
++  readonly other: ReadonlyArray<DockerStack>;
++}
++
++/** Splits stacks by where they were started from, not by name: names repeat. */
+ export function groupStacks(
+   containers: ReadonlyArray<DockerContainer>,
+   workspaceRoot: string,
+-): { readonly workspace: ReadonlyArray<DockerStack>; readonly other: ReadonlyArray<DockerStack> } {
++  checkouts: Checkouts,
++): StackGroups {
+   const groups = new Map<string, Array<DockerContainer>>();
+   for (const container of containers) {
+     const { project, folder } = container;
+@@ -334,6 +390,7 @@ export function groupStacks(
+       key,
+       name: members[0]!.project,
+       folder: members[0]!.folder,
++      branch: checkouts.stacks.get(members[0]!.folder)?.branch || null,
+       containers: members.toSorted(
+         (left, right) =>
+           rank(left) - rank(right) ||
+@@ -347,8 +404,16 @@ export function groupStacks(
+         Number(right.containers.some(isRunning)) - Number(left.containers.some(isRunning)) ||
+         left.name.localeCompare(right.name),
+     );
++  const own = new Set(checkouts.workspace.map(({ repository }) => repository));
++  const placeOf = ({ folder }: DockerStack): keyof StackGroups =>
++    isInside(folder, workspaceRoot)
++      ? "workspace"
++      : own.has(checkouts.stacks.get(folder)?.repository ?? "")
++        ? "related"
++        : "other";
+   return {
+-    workspace: stacks.filter(({ folder }) => isInside(folder, workspaceRoot)),
+-    other: stacks.filter(({ folder }) => !isInside(folder, workspaceRoot)),
++    workspace: stacks.filter((stack) => placeOf(stack) === "workspace"),
++    related: stacks.filter((stack) => placeOf(stack) === "related"),
++    other: stacks.filter((stack) => placeOf(stack) === "other"),
+   };
+ }
+diff --git a/apps/web/src/components/docker/useDocker.ts b/apps/web/src/components/docker/useDocker.ts
+index ff1ccef8..7505f321 100644
+--- a/apps/web/src/components/docker/useDocker.ts
++++ b/apps/web/src/components/docker/useDocker.ts
+@@ -23,7 +23,10 @@ import {
+   type DockerContainer,
+   type DockerStack,
+   hasLogsOfThisRun,
+-  LIST_COMMAND,
++  type Checkouts,
++  NO_CHECKOUTS,
++  LIST_SCRIPT,
++  parseCheckouts,
+   listSucceeded,
+   parseContainers,
+   type PendingAction,
+@@ -53,6 +56,7 @@ export type DockerProblem =
+ export interface DockerState {
+   /** Null until the first answer. */
+   readonly containers: ReadonlyArray<DockerContainer> | null;
++  readonly checkouts: Checkouts;
+   readonly problem: DockerProblem | null;
+ }
+ 
+@@ -140,20 +144,27 @@ export function useDockerTerminal(threadRef: ScopedThreadRef) {
+  * The machine's containers, kept current while `active`, and what can be done to them. Key the
+  * component by its thread: the shell belongs to one.
+  */
+-export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
++export function useDocker(threadRef: ScopedThreadRef, root: string, active: boolean) {
+   const m = useMessages();
+   const { terminal, actions } = useDockerTerminal(threadRef);
+   const logs = useLogOpener(threadRef);
+-  const [state, setState] = useState<DockerState>({ containers: null, problem: null });
++  const [state, setState] = useState<DockerState>({
++    containers: null,
++    checkouts: NO_CHECKOUTS,
++    problem: null,
++  });
+   const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(() => new Map());
+   const lastAnswer = useRef<string | null>(null);
+   const refreshNow = useRef<() => Promise<void>>(async () => {});
+ 
+-  const openShell = useEffectEvent(() =>
+-    createDockerShell(terminal, { FACELIFT_DOCKER_LIST: LIST_COMMAND }),
++  const openShell = useEffectEvent((folder: string) =>
++    createDockerShell(terminal, {
++      FACELIFT_DOCKER_LIST: LIST_SCRIPT,
++      FACELIFT_DOCKER_ROOT: folder,
++    }),
+   );
+   const load = useEffectEvent(async (shell: DockerShell, isCurrent: () => boolean) => {
+-    const result = await shell.run('eval "$FACELIFT_DOCKER_LIST"');
++    const result = await shell.run('(eval "$FACELIFT_DOCKER_LIST")');
+     if (!isCurrent()) return;
+     const containers =
+       result.ok && listSucceeded(result.output, result.exitCode)
+@@ -166,18 +177,22 @@ export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
+     lastAnswer.current = answer;
+     if (!result.ok) {
+       const detail = result.reason ?? m(msg("Docker did not answer."));
+-      setState({ containers: null, problem: { kind: "failed", detail } });
++      setState({ containers: null, checkouts: NO_CHECKOUTS, problem: { kind: "failed", detail } });
+     } else if (containers !== null) {
+-      setState({ containers, problem: null });
++      setState({ containers, checkouts: parseCheckouts(result.output), problem: null });
+     } else {
+-      setState({ containers: null, problem: dockerProblem(result.output, result.exitCode) });
++      setState({
++        containers: null,
++        checkouts: NO_CHECKOUTS,
++        problem: dockerProblem(result.output, result.exitCode),
++      });
+     }
+   });
+ 
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows Docker on the server, which reports no changes of its own, for as long as the tab is shown.
+   useEffect(() => {
+     if (!active) return;
+-    const shell = openShell();
++    const shell = openShell(root);
+     let stopped = false;
+     let timer: ReturnType<typeof setTimeout> | undefined;
+     const refresh = async () => {
+@@ -202,7 +217,7 @@ export function useDocker(threadRef: ScopedThreadRef, active: boolean) {
+       document.removeEventListener("visibilitychange", onVisibilityChange);
+       shell.dispose();
+     };
+-  }, [active]);
++  }, [active, root]);
+ 
+   /** `key` is a container's id or a stack's key. */
+   const runPending = async (input: {
 diff --git a/apps/web/src/components/kubernetes/KubernetesPanel.tsx b/apps/web/src/components/kubernetes/KubernetesPanel.tsx
 index 2ab9de1f..546b6153 100644
 --- a/apps/web/src/components/kubernetes/KubernetesPanel.tsx
