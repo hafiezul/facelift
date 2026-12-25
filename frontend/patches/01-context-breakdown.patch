@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
-index 88132546..84ca899f 100644
+index 510a3b98..71e177a7 100644
 --- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 +++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 @@ -43,6 +43,7 @@ import { UsageAccessDialog } from "../usage/UsageAccessDialog";
@@ -10,10 +10,10 @@ index 88132546..84ca899f 100644
  import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
  import { ThreadDetailsControl } from "./ThreadDetailsControl";
  import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
-@@ -362,6 +363,12 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
-   const m = useMessages();
-   const locale = useFormattingLocale();
-   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
+@@ -384,6 +385,12 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+         })`Compacts at ${{ tokens: formatContextWindowTokens(threshold, locale) }}`
+       : null,
+   ].filter((detail) => detail !== null);
 +  const tokenRows = contextTokenRows(usage);
 +  const [tokensOpen, setTokensOpen] = useLocalStorage(
 +    "t3code:thread-details:context-tokens-open",
@@ -23,7 +23,7 @@ index 88132546..84ca899f 100644
    return (
      <ThreadDetailsSection
        headingId="thread-details-context-heading"
-@@ -369,52 +376,68 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+@@ -391,53 +398,69 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
        showHeading={false}
        data-thread-details-compact-rows
      >
@@ -40,6 +40,7 @@ index 88132546..84ca899f 100644
 -              : usedTokens
 -          }
 -          ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
+-          description={description}
 -          tooltip={
 -            <>
 -              <span className="text-foreground">
@@ -82,6 +83,7 @@ index 88132546..84ca899f 100644
 +                : usedTokens
 +            }
 +            ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
++            description={description}
 +            tooltip={
 +              <>
 +                <span className="text-foreground">
@@ -137,7 +139,7 @@ index 88132546..84ca899f 100644
      </ThreadDetailsSection>
    );
  }
-@@ -588,7 +611,7 @@ function LimitRow({
+@@ -611,7 +634,7 @@ function LimitRow({
    );
  }
  
@@ -146,7 +148,7 @@ index 88132546..84ca899f 100644
  export function UsageRow({
    label,
    fill,
-@@ -600,6 +623,7 @@ export function UsageRow({
+@@ -623,6 +646,7 @@ export function UsageRow({
    tooltip,
    muted = false,
    opensUsage = false,
@@ -154,7 +156,7 @@ index 88132546..84ca899f 100644
  }: {
    readonly label: string;
    /** Bar fill from 0 to 100. Null hides the bar. */
-@@ -614,6 +638,7 @@ export function UsageRow({
+@@ -637,6 +661,7 @@ export function UsageRow({
    readonly tooltip: ReactNode;
    readonly muted?: boolean;
    readonly opensUsage?: boolean;
@@ -162,7 +164,7 @@ index 88132546..84ca899f 100644
  }) {
    const gt = useGT();
    // A description is only read on focus, so NVDA browse mode would skip these details.
-@@ -623,7 +648,9 @@ export function UsageRow({
+@@ -646,7 +671,9 @@ export function UsageRow({
        "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
        opensUsage
          ? "group cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
@@ -173,16 +175,16 @@ index 88132546..84ca899f 100644
      ),
    };
    return (
-@@ -632,6 +659,8 @@ export function UsageRow({
+@@ -655,6 +682,8 @@ export function UsageRow({
          render={
            opensUsage ? (
              <Link to="/usage" onClick={openUsageLimits} {...rowProps} />
 +          ) : expandable ? (
 +            <CollapsibleTrigger {...rowProps} />
            ) : (
-             <div tabIndex={0} {...rowProps} />
-           )
-@@ -672,6 +701,7 @@ export function UsageRow({
+             // Without a role, NVDA browse mode ignores the label and reads the visible text.
+             <div role="img" tabIndex={0} {...rowProps} />
+@@ -696,6 +725,7 @@ export function UsageRow({
              // Text-only rows span the bar column so they never widen the shared value column.
              "text-end font-medium whitespace-nowrap tabular-nums",
              fill === null && "col-span-2",
@@ -190,7 +192,7 @@ index 88132546..84ca899f 100644
              tone === "error"
                ? "text-error-foreground"
                : tone === "warning"
-@@ -682,6 +712,15 @@ export function UsageRow({
+@@ -706,6 +736,15 @@ export function UsageRow({
            )}
          >
            {value}
