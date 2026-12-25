@@ -1,0 +1,2564 @@
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index 3b247ef5..2af51272 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -65,6 +65,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+     case "pull-requests":
+     case "subagents":
+     case "docker":
++    case "kubernetes":
+       return surface.id === surface.kind;
+     case "preview":
+       return surface.resourceId === null || typeof surface.resourceId === "string";
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 6a5f514e..5dfb6773 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2892,6 +2892,7 @@ export default function ChatView(props: ChatViewProps) {
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
+     addDockerSurfaceStable,
++    addKubernetesSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+@@ -4979,6 +4980,7 @@ export default function ChatView(props: ChatViewProps) {
+           onAddPullRequests={addPullRequestsSurfaceStable}
+           onAddDevice={addDeviceSurfaceStable}
+           onAddDocker={addDockerSurfaceStable}
++          onAddKubernetes={addKubernetesSurfaceStable}
+           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+           browserAvailable={canOperatePreview && browserAvailable}
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 0b27a644..3af92b2e 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -43,6 +43,7 @@ import {
+   Bot,
+   CircleDotIcon,
+   ContainerIcon,
++  ShipWheelIcon,
+   Smartphone,
+   ChevronDown,
+   ChevronLeft,
+@@ -182,6 +183,8 @@ export interface RightPanelTabsProps {
+   onAddDevice: () => void;
+   /** Absent where Docker is not offered (e.g. non-thread pages). */
+   onAddDocker?: (() => void) | undefined;
++  /** Absent where Kubernetes is not offered (e.g. non-thread pages). */
++  onAddKubernetes?: (() => void) | undefined;
+   /** Absent where subagents are not offered (e.g. non-thread pages). */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -379,6 +382,8 @@ function RightPanelEmptyState(props: {
+   onAddDevice: () => void;
+   /** Absent where Docker is not offered (e.g. non-thread pages). */
+   onAddDocker?: (() => void) | undefined;
++  /** Absent where Kubernetes is not offered (e.g. non-thread pages). */
++  onAddKubernetes?: (() => void) | undefined;
+   /** Absent where subagents are not offered. */
+   onAddSubagents?: (() => void) | undefined;
+   /** Absent where side chats are not offered. */
+@@ -471,6 +476,19 @@ function RightPanelEmptyState(props: {
+           },
+         ]
+       : []),
++    ...(props.onAddKubernetes
++      ? [
++          {
++            label: msg("Kubernetes"),
++            description: msg("See Argo CD apps and failing pods."),
++            icon: ShipWheelIcon,
++            shortcut: "G",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
++            onClick: props.onAddKubernetes,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -703,6 +721,8 @@ function surfaceTitle(
+       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
+     case "docker":
+       return resolve(msg("Docker"));
++    case "kubernetes":
++      return resolve(msg("Kubernetes"));
+     case "device":
+       return surface.title ?? surface.target?.name ?? resolve(msg("Device"));
+     case "thread":
+@@ -827,6 +847,8 @@ function SurfaceIcon({
+       return <WorkflowIcon className="size-3 shrink-0" />;
+     case "docker":
+       return <ContainerIcon className="size-3 shrink-0" />;
++    case "kubernetes":
++      return <ShipWheelIcon className="size-3 shrink-0" />;
+     case "device":
+       return surface.target?.platform === "ios" ? (
+         <AppleIcon className="size-3 shrink-0" />
+@@ -1460,6 +1482,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+           },
+         ]
+       : []),
++    ...(props.onAddKubernetes
++      ? [
++          {
++            label: msg("Kubernetes"),
++            icon: ShipWheelIcon,
++            shortcut: "G",
++            available: props.terminalAvailable,
++            disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
++            onClick: props.onAddKubernetes,
++          },
++        ]
++      : []),
+     ...(props.onAddSubagents
+       ? [
+           {
+@@ -2031,6 +2065,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+             onAddPullRequests={props.onAddPullRequests}
+             onAddDevice={props.onAddDevice}
+             onAddDocker={props.onAddDocker}
++            onAddKubernetes={props.onAddKubernetes}
+             onAddSubagents={props.onAddSubagents}
+             onAddSideChat={props.onAddSideChat}
+             browserAvailable={props.browserAvailable}
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index 02c4fba7..108dee4a 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -48,6 +48,9 @@ const DiffPanel = lazyPanel(() => import("../DiffPanel"));
+ const DockerPanel = lazyPanel(async () => ({
+   default: (await import("../docker/DockerPanel")).DockerPanel,
+ }));
++const KubernetesPanel = lazyPanel(async () => ({
++  default: (await import("../kubernetes/KubernetesPanel")).KubernetesPanel,
++}));
+ const DevicePanel = lazyPanel(async () => ({
+   default: (await import("../device/DevicePanel")).DevicePanel,
+ }));
+@@ -423,6 +426,17 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
+           />
+         </Suspense>
+       );
++    case "kubernetes":
++      return (
++        <Suspense fallback={null}>
++          <KubernetesPanel
++            key={scopedThreadKey(threadRef)}
++            threadRef={threadRef}
++            workspaceRoot={props.files.workspaceRoot}
++            visible={visible}
++          />
++        </Suspense>
++      );
+     case "thread":
+       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
+       return (
+diff --git a/apps/web/src/components/chat/useRightPanelActions.ts b/apps/web/src/components/chat/useRightPanelActions.ts
+index 51e43c98..080c2711 100644
+--- a/apps/web/src/components/chat/useRightPanelActions.ts
++++ b/apps/web/src/components/chat/useRightPanelActions.ts
+@@ -191,6 +191,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     useRightPanelStore.getState().open(activeThreadRef, "docker");
+   };
+   const addDockerSurfaceStable = useStableCallback(addDockerSurface);
++  const addKubernetesSurface = () => {
++    if (!activeThreadRef || !activeProject) return;
++    useRightPanelStore.getState().open(activeThreadRef, "kubernetes");
++  };
++  const addKubernetesSurfaceStable = useStableCallback(addKubernetesSurface);
+   const addDeviceSurface = () => {
+     if (!activeThreadRef) return;
+     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
+@@ -377,6 +382,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
+     addDeviceSurfaceStable,
+     addDiffSurfaceStable,
+     addDockerSurfaceStable,
++    addKubernetesSurfaceStable,
+     addFilesSurfaceStable,
+     addPullRequestSurfaceStable,
+     addPullRequestsSurfaceStable,
+diff --git a/apps/web/src/components/kubernetes/KubernetesPanel.tsx b/apps/web/src/components/kubernetes/KubernetesPanel.tsx
+new file mode 100644
+index 00000000..91c82a6d
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/KubernetesPanel.tsx
+@@ -0,0 +1,329 @@
++import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { textDirection } from "@t3tools/shared/textDirection";
++import * as Schema from "effect/Schema";
++import { part, plural, T, useGT } from "gt-react";
++import { ShipWheelIcon } from "lucide-react";
++import { type ReactNode, useState } from "react";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useThreadShell } from "../../state/entities";
++import { useEnvironmentScope } from "../../state/session";
++import { DockerFooter, GROUP_LABEL_CLASS, NEXT_GROUP_CLASS } from "../docker/DockerRows";
++import { Button, InlineButton } from "../ui/button";
++import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
++import { ScrollArea } from "../ui/scroll-area";
++import { Spinner } from "../ui/spinner";
++import type { KubernetesScope } from "./kubernetesCommands";
++import { AppRow, PodRow, type RowTools } from "./KubernetesRows";
++import { KubernetesContextChooser, KubernetesScopeBar } from "./KubernetesScopeBar";
++import {
++  type AppGroup,
++  groupByApp,
++  type KubernetesPod,
++  type KubernetesProblem,
++  type KubernetesSetup,
++  podState,
++} from "./kubernetesState";
++import {
++  type KubernetesReading,
++  useKubernetesList,
++  useKubernetesSetup,
++  useOpenInTerminal,
++} from "./useKubernetes";
++import { useProblemText } from "./useProblemText";
++
++const RememberedScope = Schema.NullOr(
++  Schema.Struct({ context: Schema.String, namespace: Schema.NullOr(Schema.String) }),
++);
++const NO_NAMES: ReadonlyArray<string> = [];
++
++function Message(props: {
++  readonly title: string;
++  readonly detail: string;
++  readonly children?: ReactNode;
++}) {
++  return (
++    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
++      <ShipWheelIcon aria-hidden className="size-6 text-muted-foreground/60" />
++      <p className="text-sm font-medium">{props.title}</p>
++      <p
++        dir={textDirection(props.detail)}
++        className="max-w-72 text-xs wrap-anywhere text-muted-foreground"
++      >
++        {props.detail}
++      </p>
++      {props.children}
++    </div>
++  );
++}
++
++function Problem(props: { readonly problem: KubernetesProblem; readonly onRetry: () => void }) {
++  const { title, detail, raw } = useProblemText()(props.problem);
++  return (
++    <Message title={title} detail={detail}>
++      {raw ? (
++        <p
++          dir={textDirection(raw)}
++          className="max-w-72 text-2xs wrap-anywhere text-muted-foreground select-text"
++        >
++          {raw}
++        </p>
++      ) : null}
++      <Button variant="outline" size="sm" onClick={props.onRetry}>
++        <T>Try again</T>
++      </Button>
++    </Message>
++  );
++}
++
++function Loading({ label }: { readonly label: string }) {
++  return (
++    <div role="status" className="flex h-full items-center justify-center">
++      <Spinner size="sm" aria-label={label} />
++    </div>
++  );
++}
++
++export function KubernetesPanel(props: {
++  readonly threadRef: ScopedThreadRef;
++  readonly workspaceRoot: string | undefined;
++  readonly visible: boolean;
++}) {
++  const { threadRef } = props;
++  const gt = useGT();
++  const canRead = useEnvironmentScope(threadRef.environmentId, AuthTerminalReadScope);
++  const canOperate = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
++  const allowed = canRead && canOperate;
++  const active = props.visible && allowed;
++  const root = props.workspaceRoot ?? "";
++  const projectId = useThreadShell(threadRef)?.projectId ?? root;
++  const [remembered, setScope] = useLocalStorage(
++    `facelift:kubernetes:${threadRef.environmentId}:${projectId}`,
++    null,
++    RememberedScope,
++  );
++  const setup = useKubernetesSetup(threadRef, root, active);
++  const known = setup.answer !== null && "value" in setup.answer ? setup.answer.value : null;
++  // A context that is gone from kubectl's config needs a new choice, not a guess.
++  const scope = known?.contexts.some(({ name }) => name === remembered?.context)
++    ? remembered
++    : null;
++  const cluster = useKubernetesList(threadRef, scope, known?.argoNamespaces ?? NO_NAMES, active);
++  const openInTerminal = useOpenInTerminal(threadRef);
++
++  if (!allowed) {
++    return (
++      <Message
++        title={gt`No access to Kubernetes`}
++        detail={gt`This needs permission to use terminals on this machine.`}
++      />
++    );
++  }
++  if (setup.answer === null) return <Loading label={gt`Loading contexts`} />;
++  if ("problem" in setup.answer) {
++    return <Problem problem={setup.answer.problem} onRetry={setup.retry} />;
++  }
++  if (setup.answer.value.contexts.length === 0) {
++    return (
++      <Message
++        title={gt`No clusters`}
++        detail={gt`Contexts from kubectl's config on this machine show up here.`}
++      >
++        <Button variant="outline" size="sm" onClick={setup.retry}>
++          <T>Try again</T>
++        </Button>
++      </Message>
++    );
++  }
++  if (scope === null) {
++    return (
++      <ScrollArea scrollFade className="h-full">
++        <KubernetesContextChooser setup={setup.answer.value} onPick={setScope} />
++      </ScrollArea>
++    );
++  }
++  return (
++    <div className="flex h-full min-h-0 flex-col">
++      <KubernetesScopeBar
++        setup={setup.answer.value}
++        scope={scope}
++        namespaces={cluster.namespaces}
++        refreshing={cluster.refreshing}
++        onRefresh={cluster.refresh}
++        onChange={setScope}
++      />
++      <div className="flex min-h-0 flex-1 flex-col">
++        {cluster.answer === null ? (
++          <Loading label={gt`Loading apps and pods`} />
++        ) : "problem" in cluster.answer ? (
++          <Problem problem={cluster.answer.problem} onRetry={cluster.refresh} />
++        ) : (
++          <KubernetesOverview
++            // An open row belongs to the cluster it was opened in.
++            key={JSON.stringify(scope)}
++            reading={cluster.answer.value}
++            setup={setup.answer.value}
++            scope={scope}
++            tools={{ threadRef, context: scope.context, openInTerminal }}
++            onShowAll={() => setScope({ context: scope.context, namespace: null })}
++          />
++        )}
++      </div>
++    </div>
++  );
++}
++
++const needsAttention = ({ state }: AppGroup) => state.level === "failed";
++const podFailed = (pod: KubernetesPod) => podState(pod).level === "failed";
++
++function KubernetesOverview(props: {
++  readonly reading: KubernetesReading;
++  readonly setup: KubernetesSetup;
++  readonly scope: KubernetesScope;
++  readonly tools: RowTools;
++  readonly onShowAll: () => void;
++}) {
++  const { scope, tools } = props;
++  const { list, podsProblem } = props.reading;
++  const gt = useGT();
++  const problemText = useProblemText();
++  const [showOther, setShowOther] = useState(false);
++  const [showLoose, setShowLoose] = useState(false);
++  const view = groupByApp(list, props.setup.repositories, scope.namespace);
++  const showNamespace = scope.namespace === null;
++  const hidden = view.hidden.length;
++  const hiddenFailed = view.hidden.filter(needsAttention).length;
++  const looseFailed = view.loose.filter(podFailed);
++  const looseShown = showLoose || list.argo !== "ok" ? view.loose : looseFailed;
++  const otherFailed = view.other.filter(needsAttention).length;
++  const apps = view.workspace.length + view.other.length;
++  const failedPods = list.pods.filter(podFailed).length;
++  const appRows = (groups: ReadonlyArray<AppGroup>) => (
++    <ul>
++      {groups.map((group) => (
++        <AppRow key={group.app.key} group={group} showNamespace={showNamespace} tools={tools} />
++      ))}
++    </ul>
++  );
++  const podRows = (pods: ReadonlyArray<KubernetesPod>) => (
++    <ul>
++      {pods.map((pod) => (
++        <PodRow key={pod.key} pod={pod} depth={0} showNamespace={showNamespace} tools={tools} />
++      ))}
++    </ul>
++  );
++  return (
++    <>
++      <ScrollArea scrollFade className="min-h-0 flex-1">
++        <div className="flex flex-col p-1.5">
++          {podsProblem ? (
++            <p className="px-2 pb-1 text-xs wrap-anywhere text-muted-foreground">
++              {gt`Pods can't be read here. ${{ detail: problemText(podsProblem).detail }}`}
++            </p>
++          ) : null}
++          {list.argo === "ok" ? (
++            <>
++              <h2 className={GROUP_LABEL_CLASS}>
++                <T>This workspace</T>
++              </h2>
++              {view.workspace.length === 0 ? (
++                <p className="px-2 pb-1 text-xs text-muted-foreground/70">
++                  {hidden > 0 ? (
++                    <T>None of its apps deploy to this namespace.</T>
++                  ) : (
++                    <T>No Argo CD app uses this repository.</T>
++                  )}
++                </p>
++              ) : (
++                appRows(view.workspace)
++              )}
++              {hidden > 0 ? (
++                <p className="px-2 py-1 text-xs text-muted-foreground">
++                  <InlineButton onClick={props.onShowAll}>
++                    {gt`${plural({ count: hidden }, { one: part`${{ count: hidden }} more app`, other: part`${{ count: hidden }} more apps` })} in other namespaces`}
++                  </InlineButton>
++                  {hiddenFailed > 0 ? (
++                    <span className="text-destructive">
++                      {" "}
++                      {gt`· ${{ failed: hiddenFailed }} failing`}
++                    </span>
++                  ) : null}
++                </p>
++              ) : null}
++              {view.other.length > 0 ? (
++                <div className={NEXT_GROUP_CLASS}>
++                  <CollapsibleSectionHeader
++                    expanded={showOther}
++                    onClick={() => setShowOther((shown) => !shown)}
++                    accessory={
++                      <span className="text-2xs tabular-nums">
++                        {otherFailed > 0
++                          ? gt`${{ failed: otherFailed }} of ${{ total: view.other.length }} failing`
++                          : view.other.length}
++                      </span>
++                    }
++                  >
++                    <T>Other apps</T>
++                  </CollapsibleSectionHeader>
++                  {showOther ? appRows(view.other) : null}
++                </div>
++              ) : null}
++              {view.loose.length > 0 ? (
++                <div className={NEXT_GROUP_CLASS}>
++                  <CollapsibleSectionHeader
++                    expanded={showLoose}
++                    onClick={() => setShowLoose((shown) => !shown)}
++                    accessory={
++                      <span className="text-2xs tabular-nums">
++                        {looseFailed.length > 0
++                          ? gt`${{ failed: looseFailed.length }} of ${{ total: view.loose.length }} failing`
++                          : view.loose.length}
++                      </span>
++                    }
++                  >
++                    <T>Pods outside these apps</T>
++                  </CollapsibleSectionHeader>
++                  {podRows(looseShown)}
++                </div>
++              ) : null}
++            </>
++          ) : (
++            <>
++              <p className="px-2 pt-1 pb-2 text-xs text-muted-foreground">
++                {list.argo === "absent" ? (
++                  <T>This cluster has no Argo CD, so these are only its pods.</T>
++                ) : (
++                  <T>
++                    You can't read Argo CD's apps on this cluster, so sync state is missing and the
++                    pods can't be matched to this workspace.
++                  </T>
++                )}
++              </p>
++              {view.loose.length === 0 ? (
++                <p className="px-2 text-xs text-muted-foreground/70">
++                  <T>No pods in this namespace.</T>
++                </p>
++              ) : (
++                podRows(looseShown)
++              )}
++            </>
++          )}
++        </div>
++      </ScrollArea>
++      <DockerFooter>
++        {list.argo === "ok" ? (
++          <span>
++            {gt`${plural({ count: apps }, { one: part`${{ count: apps }} app`, other: part`${{ count: apps }} apps` })}`}
++          </span>
++        ) : null}
++        <span>
++          {gt`${plural({ count: list.pods.length }, { one: part`${{ count: list.pods.length }} pod`, other: part`${{ count: list.pods.length }} pods` })}`}
++        </span>
++        {failedPods > 0 ? (
++          <span className="text-destructive">{gt`${{ failed: failedPods }} failing`}</span>
++        ) : null}
++      </DockerFooter>
++    </>
++  );
++}
+diff --git a/apps/web/src/components/kubernetes/KubernetesRows.tsx b/apps/web/src/components/kubernetes/KubernetesRows.tsx
+new file mode 100644
+index 00000000..64f06d5f
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/KubernetesRows.tsx
+@@ -0,0 +1,405 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { textDirection } from "@t3tools/shared/textDirection";
++import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
++import { msg, part, plural, T, useGT, useMessages } from "gt-react";
++import {
++  CircleCheckIcon,
++  CircleDashedIcon,
++  CircleIcon,
++  CopyIcon,
++  HistoryIcon,
++  LoaderCircleIcon,
++  ScrollTextIcon,
++  TriangleAlertIcon,
++} from "lucide-react";
++import { type ReactNode, useState } from "react";
++
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import { cn } from "../../lib/utils";
++import { DockerRow, RowActionButton } from "../docker/DockerRows";
++import { MenuItem, MenuSeparator } from "../ui/menu";
++import { Spinner } from "../ui/spinner";
++import { logsCommand } from "./kubernetesCommands";
++import {
++  appEvents,
++  type AppGroup,
++  type ArgoApp,
++  type KubernetesEvent,
++  type KubernetesPod,
++  type Level,
++  type PodContainer,
++  podRestarts,
++  podState,
++  shortRevision,
++} from "./kubernetesState";
++import { useKubernetesEvents } from "./useKubernetes";
++import { useProblemText } from "./useProblemText";
++
++/** What every row needs to ask or open something. */
++export interface RowTools {
++  readonly threadRef: ScopedThreadRef;
++  readonly context: string;
++  readonly openInTerminal: (command: string | null) => void;
++}
++
++/** The shape says the state too, for anyone who can't tell the colors apart. */
++function LevelIcon({ level }: { level: Level }) {
++  if (level === "failed") {
++    return <TriangleAlertIcon aria-hidden className="size-3.5 text-destructive" />;
++  }
++  if (level === "warning") {
++    return <CircleDashedIcon aria-hidden className="size-3.5 text-warning-foreground" />;
++  }
++  if (level === "busy") {
++    return <LoaderCircleIcon aria-hidden className="size-3.5 text-muted-foreground" />;
++  }
++  if (level === "done") {
++    return <CircleCheckIcon aria-hidden className="size-3 text-muted-foreground" />;
++  }
++  return <CircleIcon aria-hidden className="size-2.5 fill-current text-success" />;
++}
++
++const POD_WORDS: Record<string, string> = {
++  Terminating: msg("Terminating"),
++  Completed: msg("Completed"),
++  Starting: msg("Starting"),
++  NotReady: msg("Not ready"),
++  OOMKilled: msg("Ran out of memory"),
++  Unschedulable: msg("No node can run it"),
++};
++
++const HEALTH_WORDS: Record<string, string> = {
++  Degraded: msg("Degraded"),
++  Missing: msg("Not deployed"),
++  Progressing: msg("Progressing"),
++  Suspended: msg("Suspended"),
++};
++
++const FACT_CLASS = "text-2xs text-muted-foreground";
++
++function Details({ children, depth }: { readonly children: ReactNode; readonly depth: number }) {
++  return (
++    <div
++      className="flex flex-col gap-1.5 pt-0.5 pr-2 pb-2 select-text"
++      style={{ paddingLeft: `${2 + depth * 1.5}rem` }}
++    >
++      {children}
++    </div>
++  );
++}
++
++function Events(props: {
++  readonly tools: RowTools;
++  readonly namespace: string;
++  readonly pod: string | null;
++  readonly pick: (events: ReadonlyArray<KubernetesEvent>) => ReadonlyArray<KubernetesEvent>;
++}) {
++  const m = useMessages();
++  const problemText = useProblemText();
++  const answer = useKubernetesEvents(props.tools.threadRef, {
++    context: props.tools.context,
++    namespace: props.namespace,
++    pod: props.pod,
++  });
++  const events = answer !== null && "value" in answer ? props.pick(answer.value) : [];
++  return (
++    <section>
++      <h4 className={cn(FACT_CLASS, "font-medium")}>
++        {props.pod === null ? <T>Warnings</T> : <T>Events</T>}
++      </h4>
++      {answer === null ? (
++        <Spinner size="xs" />
++      ) : "problem" in answer ? (
++        <p className={FACT_CLASS}>{problemText(answer.problem).title}</p>
++      ) : events.length === 0 ? (
++        <p className={FACT_CLASS}>
++          <T>None. Kubernetes usually forgets them after an hour.</T>
++        </p>
++      ) : (
++        <ul className="flex flex-col gap-0.5">
++          {events.slice(0, 8).map((event) => (
++            <li
++              key={[event.reason, event.name, event.at, event.message].join()}
++              className="text-xs wrap-anywhere"
++            >
++              <span className={cn("font-medium", event.type === "Warning" && "text-destructive")}>
++                {event.reason}
++              </span>{" "}
++              <bdi dir={textDirection(event.message)}>{event.message}</bdi>{" "}
++              <span className="text-2xs text-muted-foreground tabular-nums">
++                {event.count > 1 ? `×${event.count} · ` : ""}
++                {event.at ? formatRelativeTimeLabel(event.at, m) : ""}
++              </span>
++            </li>
++          ))}
++        </ul>
++      )}
++    </section>
++  );
++}
++
++/** One that never started has no logs. */
++const hasLogs = ({ ready, ended, last, waiting }: PodContainer) =>
++  ready || ended !== null || last !== null || waiting.reason === "";
++
++export function PodRow(props: {
++  readonly pod: KubernetesPod;
++  readonly depth: number;
++  readonly showNamespace: boolean;
++  readonly tools: RowTools;
++}) {
++  const { pod, depth, tools } = props;
++  const gt = useGT();
++  const m = useMessages();
++  const { copyToClipboard } = useCopyToClipboard();
++  const [open, setOpen] = useState(false);
++  const state = podState(pod);
++  const restarts = podRestarts(pod);
++  const word = POD_WORDS[state.reason] ? m(POD_WORDS[state.reason]!) : state.reason;
++  const reason = [
++    word,
++    state.exitCode === null ? "" : gt`exit code ${{ code: state.exitCode }}`,
++    pod.containerNames.length > 1 && state.container ? state.container : "",
++  ]
++    .filter(Boolean)
++    .join(" · ");
++  const loud = state.level === "failed" || state.level === "warning";
++  const quietReason = loud || state.level === "ok" ? "" : reason;
++  const restartCount = gt`${plural({ count: restarts }, { one: part`${{ count: restarts }} restart`, other: part`${{ count: restarts }} restarts` })}`;
++  const withLogs = pod.containers.filter(hasLogs);
++  // The failing container if it ran, else the main one rather than what prepared the pod.
++  const main =
++    withLogs.find(({ name }) => name === state.container) ??
++    withLogs.find(({ init }) => !init) ??
++    withLogs[0];
++  const showLogs = (container: string, previous: boolean) =>
++    tools.openInTerminal(
++      logsCommand({
++        context: tools.context,
++        namespace: pod.namespace,
++        pod: pod.name,
++        container,
++        previous,
++      }),
++    );
++  return (
++    <li>
++      <DockerRow
++        depth={depth}
++        icon={<LevelIcon level={state.level} />}
++        title={pod.name}
++        expanded={open}
++        description={[reason, state.message].filter(Boolean).join(". ")}
++        onClick={() => setOpen((shown) => !shown)}
++        meta={
++          loud || props.showNamespace ? (
++            <span className="truncate">
++              {props.showNamespace ? <bdi dir="ltr">{pod.namespace}</bdi> : null}
++              {props.showNamespace && loud ? " · " : null}
++              {loud ? (
++                <span className={cn(state.level === "failed" && "text-destructive")}>{reason}</span>
++              ) : null}
++              {state.message && loud && !open ? (
++                <>
++                  {" · "}
++                  <bdi dir={textDirection(state.message)}>{state.message}</bdi>
++                </>
++              ) : null}
++            </span>
++          ) : null
++        }
++        status={
++          restarts > 0 || quietReason ? (
++            <span className="whitespace-nowrap">
++              {[restarts > 0 ? restartCount : "", quietReason].filter(Boolean).join(" · ")}
++            </span>
++          ) : null
++        }
++        actions={
++          main ? (
++            <RowActionButton
++              label={gt`Show logs of ${{ pod: pod.name }}`}
++              tooltip={gt`Logs`}
++              disabled={false}
++              onClick={() => showLogs(main.name, false)}
++            >
++              <ScrollTextIcon aria-hidden className="size-3.5" />
++            </RowActionButton>
++          ) : null
++        }
++        menuLabel={gt`More actions for ${{ title: pod.name }}`}
++        menu={
++          <>
++            {withLogs.map(({ name }) => (
++              <MenuItem key={name} onClick={() => showLogs(name, false)}>
++                <ScrollTextIcon aria-hidden />
++                {withLogs.length === 1 ? gt`Logs` : gt`Logs of ${{ name }}`}
++              </MenuItem>
++            ))}
++            {withLogs
++              .filter(({ last }) => last !== null)
++              .map(({ name }) => (
++                <MenuItem key={name} onClick={() => showLogs(name, true)}>
++                  <HistoryIcon aria-hidden />
++                  {withLogs.length === 1
++                    ? gt`Logs before the last restart`
++                    : gt`Logs of ${{ name }} before the last restart`}
++                </MenuItem>
++              ))}
++            {withLogs.length > 0 ? <MenuSeparator /> : null}
++            <MenuItem onClick={() => copyToClipboard(pod.name, undefined)}>
++              <CopyIcon aria-hidden />
++              <T>Copy name</T>
++            </MenuItem>
++          </>
++        }
++      />
++      {open ? (
++        <Details depth={depth}>
++          {state.message ? (
++            <p dir={textDirection(state.message)} className="text-xs wrap-anywhere">
++              {state.message}
++            </p>
++          ) : null}
++          <p className={FACT_CLASS}>
++            {gt`Created ${{ when: formatRelativeTimeLabel(pod.createdAt, m) }}`}
++          </p>
++          <Events
++            tools={tools}
++            namespace={pod.namespace}
++            pod={pod.name}
++            pick={(events) => events}
++          />
++        </Details>
++      ) : null}
++    </li>
++  );
++}
++
++function AppDetails({ app, tools }: { readonly app: ArgoApp; readonly tools: RowTools }) {
++  const gt = useGT();
++  const outOfSync = app.resources.filter(({ sync }) => sync === "OutOfSync");
++  return (
++    <Details depth={0}>
++      <div className={FACT_CLASS}>
++        {app.sources.map((source) => (
++          <p
++            key={[source.repository, source.path, source.revision].join()}
++            className="wrap-anywhere"
++          >
++            <bdi dir="ltr">
++              {source.repository}
++              {source.path ? ` · ${source.path}` : ""} @ {shortRevision(source.revision)}
++            </bdi>
++          </p>
++        ))}
++        {app.revisions.length > 0 ? (
++          <p>{gt`Compared with ${{ revision: app.revisions.map(shortRevision).join(", ") }}`}</p>
++        ) : null}
++        <p>
++          {app.inCluster
++            ? gt`Deploys to ${{ namespace: app.target }}`
++            : gt`Deploys to ${{ namespace: app.target }} on another cluster (${{ cluster: app.cluster }}), so its pods aren't shown here`}
++        </p>
++      </div>
++      {outOfSync.length > 0 ? (
++        <section>
++          <h4 className={cn(FACT_CLASS, "font-medium")}>
++            <T>Out of sync</T>
++          </h4>
++          <ul className="text-xs">
++            {outOfSync.slice(0, 8).map(({ kind, namespace, name }) => (
++              <li key={[kind, namespace, name].join()} dir="ltr" className="truncate">
++                {kind} {name}
++              </li>
++            ))}
++          </ul>
++          {outOfSync.length > 8 ? (
++            <p className={FACT_CLASS}>{gt`and ${{ count: outOfSync.length - 8 }} more`}</p>
++          ) : null}
++        </section>
++      ) : null}
++      {app.inCluster && app.target ? (
++        <Events
++          tools={tools}
++          namespace={app.target}
++          pod={null}
++          pick={(events) => appEvents(app, events)}
++        />
++      ) : null}
++    </Details>
++  );
++}
++
++export function AppRow(props: {
++  readonly group: AppGroup;
++  readonly showNamespace: boolean;
++  readonly tools: RowTools;
++}) {
++  const { app, pods, state } = props.group;
++  const gt = useGT();
++  const m = useMessages();
++  const { copyToClipboard } = useCopyToClipboard();
++  const [open, setOpen] = useState(false);
++  const words = [
++    app.operation.phase === "Failed" || app.operation.phase === "Error" ? gt`Sync failed` : "",
++    app.operation.phase === "Running" ? gt`Syncing` : "",
++    HEALTH_WORDS[app.health] ? m(HEALTH_WORDS[app.health]!) : "",
++    app.sync === "OutOfSync" ? gt`Out of sync` : "",
++    app.sync === "Unknown" || app.sync === "" ? gt`Sync unknown` : "",
++  ].filter(Boolean);
++  const failing = pods.filter((pod) => podState(pod).level === "failed");
++  const meta = [
++    props.showNamespace ? app.target : "",
++    !open && state.level !== "ok" ? state.message : "",
++  ].filter(Boolean);
++  return (
++    <li>
++      <DockerRow
++        icon={<LevelIcon level={state.level} />}
++        title={app.name}
++        expanded={open}
++        description={[...words, state.message].filter(Boolean).join(". ")}
++        onClick={() => setOpen((shown) => !shown)}
++        meta={
++          meta.length > 0 ? (
++            <span dir="ltr" className="truncate">
++              {meta.join(" · ")}
++            </span>
++          ) : null
++        }
++        status={
++          words.length > 0 ? (
++            <span className={cn("truncate", state.level === "failed" && "text-destructive")}>
++              {words.join(" · ")}
++            </span>
++          ) : null
++        }
++        menuLabel={gt`More actions for ${{ title: app.name }}`}
++        menu={
++          <MenuItem onClick={() => copyToClipboard(app.name, undefined)}>
++            <CopyIcon aria-hidden />
++            <T>Copy name</T>
++          </MenuItem>
++        }
++      />
++      {open && state.message ? (
++        <p
++          dir={textDirection(state.message)}
++          className="pr-2 pb-1 pl-8 text-xs wrap-anywhere select-text"
++        >
++          {state.message}
++        </p>
++      ) : null}
++      {open ? <AppDetails app={app} tools={props.tools} /> : null}
++      {/* Failing pods stay in sight; the rest wait for a click. */}
++      {(open ? pods : failing).length > 0 ? (
++        <ul>
++          {(open ? pods : failing).map((pod) => (
++            <PodRow key={pod.key} pod={pod} depth={1} showNamespace={false} tools={props.tools} />
++          ))}
++        </ul>
++      ) : null}
++    </li>
++  );
++}
+diff --git a/apps/web/src/components/kubernetes/KubernetesScopeBar.tsx b/apps/web/src/components/kubernetes/KubernetesScopeBar.tsx
+new file mode 100644
+index 00000000..11a27bea
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/KubernetesScopeBar.tsx
+@@ -0,0 +1,222 @@
++import { T, useGT } from "gt-react";
++import { ChevronsUpDownIcon } from "lucide-react";
++import { useState } from "react";
++
++import { cn } from "../../lib/utils";
++import { Button } from "../ui/button";
++import {
++  Combobox,
++  ComboboxEmpty,
++  ComboboxItem,
++  ComboboxList,
++  ComboboxPopup,
++  ComboboxSearchInput,
++  ComboboxTrigger,
++} from "../ui/combobox";
++import { RefreshIcon } from "../ui/refresh-icon";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { isNamespace, type KubernetesScope } from "./kubernetesCommands";
++import type { KubernetesContext, KubernetesSetup } from "./kubernetesState";
++
++/** Contexts whose namespace the workspace's files mention come first. */
++export const sortContexts = ({ contexts, mentioned }: KubernetesSetup) =>
++  contexts.toSorted(
++    (left, right) =>
++      Number(mentioned.has(right.namespace)) - Number(mentioned.has(left.namespace)) ||
++      left.name.localeCompare(right.name),
++  );
++
++/** What picking a context shows first: its own namespace, as kubectl would. */
++export const scopeOf = (context: KubernetesContext): KubernetesScope => ({
++  context: context.name,
++  namespace: context.namespace || "default",
++});
++
++/** Stands for all namespaces; no namespace can be called this. */
++const ALL = "*";
++
++function Picker(props: {
++  readonly label: string;
++  readonly shown: string;
++  readonly value: string;
++  readonly items: ReadonlyArray<string>;
++  readonly describe: (item: string) => { readonly title: string; readonly detail?: string };
++  readonly placeholder: string;
++  readonly onQuery?: (query: string) => void;
++  readonly onPick: (item: string) => void;
++  readonly className: string;
++}) {
++  return (
++    <Combobox
++      items={props.items}
++      itemToStringLabel={(item: string) => props.describe(item).title}
++      value={props.value}
++      onInputValueChange={props.onQuery}
++      onValueChange={(item) => {
++        if (item !== null) props.onPick(item);
++      }}
++      autoHighlight
++    >
++      <span className={cn("flex min-w-0", props.className)}>
++        <ComboboxTrigger
++          aria-label={props.label}
++          render={<Button variant="ghost" size="xs" className="max-w-full min-w-0" />}
++        >
++          {/* "All namespaces" is translated; names are not. */}
++          <span dir={props.value === ALL ? undefined : "ltr"} className="min-w-0 truncate">
++            {props.shown}
++          </span>
++          <ChevronsUpDownIcon aria-hidden />
++        </ComboboxTrigger>
++      </span>
++      <ComboboxPopup className="w-80">
++        <ComboboxSearchInput placeholder={props.placeholder} />
++        <ComboboxEmpty>
++          <T>Nothing matches.</T>
++        </ComboboxEmpty>
++        <ComboboxList scrollAreaClassName="max-h-64">
++          {(item: string) => {
++            const { title, detail } = props.describe(item);
++            return (
++              <ComboboxItem key={item} value={item}>
++                <span className="flex min-w-0 flex-col">
++                  <span dir={item === ALL ? undefined : "ltr"} className="truncate">
++                    {title}
++                  </span>
++                  {detail ? (
++                    <span dir="ltr" className="truncate text-xs text-muted-foreground">
++                      {detail}
++                    </span>
++                  ) : null}
++                </span>
++              </ComboboxItem>
++            );
++          }}
++        </ComboboxList>
++      </ComboboxPopup>
++    </Combobox>
++  );
++}
++
++/** Always says which cluster and namespace everything below it comes from. */
++export function KubernetesScopeBar(props: {
++  readonly setup: KubernetesSetup;
++  readonly scope: KubernetesScope;
++  readonly namespaces: ReadonlyArray<string>;
++  readonly refreshing: boolean;
++  readonly onRefresh: () => void;
++  readonly onChange: (scope: KubernetesScope) => void;
++}) {
++  const { setup, scope } = props;
++  const gt = useGT();
++  const [query, setQuery] = useState("");
++  const contexts = new Map(sortContexts(setup).map((context) => [context.name, context]));
++  const cluster = contexts.get(scope.context)?.cluster || scope.context;
++  const typed = query.trim();
++  const namespaces = [
++    ...new Set([
++      ALL,
++      ...(scope.namespace === null ? [] : [scope.namespace]),
++      ...props.namespaces,
++      // Someone who may not list namespaces can still type one.
++      ...(isNamespace(typed) ? [typed] : []),
++    ]),
++  ];
++  const all = gt`All namespaces`;
++  return (
++    <header className="flex items-center gap-1 border-b border-border/60 px-1.5 py-1">
++      <Picker
++        className="shrink"
++        label={gt`Cluster: ${{ cluster }}. Context: ${{ context: scope.context }}`}
++        shown={cluster}
++        value={scope.context}
++        items={[...contexts.keys()]}
++        describe={(name) => ({ title: name, detail: contexts.get(name)?.cluster ?? "" })}
++        placeholder={gt`Search contexts`}
++        onPick={(name) => {
++          const context = contexts.get(name);
++          if (context) props.onChange(scopeOf(context));
++        }}
++      />
++      <span aria-hidden className="text-xs text-muted-foreground/60">
++        /
++      </span>
++      <Picker
++        className="max-w-[60%] shrink-0"
++        label={gt`Namespace: ${{ namespace: scope.namespace ?? all }}`}
++        shown={scope.namespace ?? all}
++        value={scope.namespace ?? ALL}
++        items={namespaces}
++        describe={(name) => ({ title: name === ALL ? all : name })}
++        placeholder={gt`Search or type a namespace`}
++        onQuery={setQuery}
++        onPick={(name) =>
++          props.onChange({ context: scope.context, namespace: name === ALL ? null : name })
++        }
++      />
++      <span className="ml-auto flex shrink-0">
++        <SharedTooltipTrigger
++          render={
++            <Button
++              variant="ghost"
++              size="icon-micro"
++              aria-label={gt`Refresh`}
++              disabled={props.refreshing}
++              onClick={props.onRefresh}
++            >
++              <RefreshIcon refreshing={props.refreshing} />
++            </Button>
++          }
++          label={gt`Refresh`}
++        />
++      </span>
++    </header>
++  );
++}
++
++/** Nothing is contacted until the user has picked a cluster once for this project. */
++export function KubernetesContextChooser(props: {
++  readonly setup: KubernetesSetup;
++  readonly onPick: (scope: KubernetesScope) => void;
++}) {
++  const { setup } = props;
++  const gt = useGT();
++  return (
++    <div className="flex flex-col p-1.5">
++      <h2 className="px-2 pt-1 text-sm font-medium">
++        <T>Choose a cluster</T>
++      </h2>
++      <p className="px-2 pb-2 text-xs text-muted-foreground">
++        <T>This tab only reads. Your choice is remembered for this project.</T>
++      </p>
++      <ul>
++        {sortContexts(setup).map((context) => {
++          const notes = [
++            setup.mentioned.has(context.namespace) ? gt`used in this workspace` : "",
++            context.name === setup.currentContext ? gt`current in kubectl` : "",
++          ].filter(Boolean);
++          return (
++            <li key={context.name}>
++              <button
++                type="button"
++                className="flex w-full cursor-pointer flex-col rounded-md px-2 py-1 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
++                onClick={() => props.onPick(scopeOf(context))}
++              >
++                <span dir="ltr" className="max-w-full truncate text-sm">
++                  {context.name}
++                </span>
++                {context.namespace || notes.length > 0 ? (
++                  <span className="max-w-full truncate text-2xs text-muted-foreground">
++                    <bdi dir="ltr">{context.namespace}</bdi>
++                    {context.namespace && notes.length > 0 ? " · " : null}
++                    {notes.join(" · ")}
++                  </span>
++                ) : null}
++              </button>
++            </li>
++          );
++        })}
++      </ul>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/kubernetes/kubernetesCommands.test.ts b/apps/web/src/components/kubernetes/kubernetesCommands.test.ts
+new file mode 100644
+index 00000000..8e648607
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/kubernetesCommands.test.ts
+@@ -0,0 +1,67 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  APPS_TEMPLATE,
++  eventsEnv,
++  isNamespace,
++  listEnv,
++  logsCommand,
++  PODS_TEMPLATE,
++  setupEnv,
++} from "./kubernetesCommands";
++
++const SCOPE = { context: "shop-dev/api:6443/me", namespace: "shop-dev" };
++const LOGS = { ...SCOPE, pod: "web-6bf9-x", container: "web", previous: false };
++
++describe("logsCommand", () => {
++  it("names the context and namespace", () => {
++    expect(logsCommand(LOGS)).toBe(
++      "kubectl --context='shop-dev/api:6443/me' --namespace=shop-dev logs --follow --tail=200 --container=web web-6bf9-x",
++    );
++    expect(logsCommand({ ...LOGS, previous: true })).toContain("--previous --tail=500");
++  });
++
++  it.each([
++    { context: "x'; rm -rf ~; '" },
++    { context: "x\ny" },
++    { context: "x\\" },
++    { namespace: "a b" },
++    { pod: "--all" },
++    { pod: "$(id)" },
++    { container: "a;b" },
++  ])("refuses %j", (bad) => {
++    expect(logsCommand({ ...LOGS, ...bad })).toBeNull();
++  });
++});
++
++it("refuses an event query for a name that is not one", () => {
++  expect(eventsEnv({ ...SCOPE, pod: "a,type=Normal" })).toBeNull();
++  expect(eventsEnv({ ...SCOPE, namespace: "a;b", pod: null })).toBeNull();
++  expect(eventsEnv({ ...SCOPE, pod: null })!.FACELIFT_K8S_SCRIPT).toContain("type=Warning");
++});
++
++it("looks for Argo CD where the repo says, once each", () => {
++  const env = listEnv(SCOPE, ["shop-gitops", "argocd", "$(id)"]);
++  expect(env.FACELIFT_K8S_ARGO).toBe("shop-gitops argocd openshift-gitops shop-dev");
++  expect(isNamespace("-x")).toBe(false);
++});
++
++it("only ever reads, always with a context, and never credentials", () => {
++  const all = [listEnv(SCOPE, []), eventsEnv({ ...SCOPE, pod: null })!, setupEnv("/repo")].flatMap(
++    (env) => Object.values(env),
++  );
++  const scripts = all.join("\n");
++  expect(scripts).not.toMatch(
++    /\b(apply|delete|patch|edit|scale|rollout|exec|annotate|create|replace|use-context|set-context)\b|--raw|secret/i,
++  );
++  for (const call of scripts.match(/\bkubectl [^\n]*/g)!) {
++    expect(call).toMatch(/^kubectl (--context="\$FACELIFT_K8S_CONTEXT"|config view) /);
++  }
++  // Values of environment variables and Helm parameters can be passwords.
++  expect(APPS_TEMPLATE + PODS_TEMPLATE).not.toMatch(/\.(env|helm|parameters|values|data)\b/);
++});
++
++it("fits what a terminal's environment can hold", () => {
++  const values = [listEnv(SCOPE, []), setupEnv("/repo")].flatMap((env) => Object.values(env));
++  expect(Math.max(...values.map((value) => value.length))).toBeLessThanOrEqual(8_192);
++});
+diff --git a/apps/web/src/components/kubernetes/kubernetesCommands.ts b/apps/web/src/components/kubernetes/kubernetesCommands.ts
+new file mode 100644
+index 00000000..0fb08e2c
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/kubernetesCommands.ts
+@@ -0,0 +1,246 @@
++import { DOCKER_PATH } from "../docker/dockerContainers";
++
++/** What the tab looks at. Every command names both; kubectl's own current context is never used. */
++export interface KubernetesScope {
++  readonly context: string;
++  /** Null for all namespaces. */
++  readonly namespace: string | null;
++}
++
++/**
++ * Templates pick single fields, so a pod's environment or an app's Helm values are never read.
++ * Fields are split by "<", which "js" escapes inside them.
++ */
++const field = (...path: ReadonlyArray<string>) =>
++  path.map((name) => `{{with .${name}}}`).join("") + "{{js .}}" + "{{end}}".repeat(path.length);
++const label = (kind: "labels" | "annotations", name: string) =>
++  `{{with .metadata.${kind}}}{{with index . "${name}"}}{{js .}}{{end}}{{end}}`;
++const line = (tag: string, ...fields: ReadonlyArray<string>) =>
++  `${[tag, ...fields].join("<")}{{"\\n"}}`;
++const within = (path: ReadonlyArray<string>, body: string) =>
++  path.map((name) => `{{with .${name}}}`).join("") + body + "{{end}}".repeat(path.length);
++const each = (name: string, body: string) => `{{range .${name}}}${body}{{end}}`;
++
++const SOURCE = line("S", field("repoURL"), field("path"), field("chart"), field("targetRevision"));
++const RESOURCE = line(
++  "R",
++  field("kind"),
++  field("namespace"),
++  field("name"),
++  field("status"),
++  field("health", "status"),
++  field("health", "message"),
++);
++
++export const APPS_TEMPLATE = each(
++  "items",
++  [
++    line(
++      "A",
++      field("metadata", "namespace"),
++      field("metadata", "name"),
++      field("spec", "destination", "namespace"),
++      field("spec", "destination", "server"),
++      field("spec", "destination", "name"),
++      field("status", "health", "status"),
++      field("status", "health", "message"),
++      field("status", "sync", "status"),
++      field("status", "sync", "revision") +
++        within(["status", "sync"], "{{range .revisions}}{{js .}} {{end}}"),
++      field("status", "operationState", "phase"),
++      field("status", "operationState", "message"),
++      field("status", "operationState", "finishedAt"),
++    ),
++    within(["spec"], within(["source"], SOURCE) + each("sources", SOURCE)),
++    within(
++      ["status"],
++      each("conditions", line("C", field("type"), field("message"))) + each("resources", RESOURCE),
++    ),
++  ].join(""),
++);
++
++const container = (tag: string) =>
++  line(
++    tag,
++    field("name"),
++    field("ready"),
++    field("restartCount"),
++    field("state", "waiting", "reason"),
++    field("state", "waiting", "message"),
++    // Exit code 0 prints nothing, so this says whether it ended at all.
++    "{{with .state}}{{with .terminated}}ended{{end}}{{end}}",
++    field("state", "terminated", "reason"),
++    field("state", "terminated", "exitCode"),
++    field("state", "terminated", "message"),
++    field("lastState", "terminated", "reason"),
++    field("lastState", "terminated", "exitCode"),
++    field("lastState", "terminated", "finishedAt"),
++  );
++
++export const PODS_TEMPLATE = each(
++  "items",
++  [
++    line(
++      "P",
++      field("metadata", "namespace"),
++      field("metadata", "name"),
++      field("metadata", "creationTimestamp"),
++      field("metadata", "deletionTimestamp"),
++      label("labels", "app.kubernetes.io/instance"),
++      within(
++        ["metadata"],
++        each("ownerReferences", "{{if .controller}}{{js .kind}}/{{js .name}}{{end}}"),
++      ),
++      field("status", "phase"),
++      field("status", "reason"),
++      field("status", "message"),
++    ),
++    within(
++      ["spec"],
++      each("initContainers", line("N", field("name"))) +
++        each("containers", line("N", field("name"))),
++    ),
++    within(
++      ["status"],
++      each("initContainerStatuses", container("I")) +
++        each("containerStatuses", container("K")) +
++        each(
++          "conditions",
++          `{{if eq (print .status) "False"}}${line("Q", field("type"), field("reason"), field("message"))}{{end}}`,
++        ),
++    ),
++  ].join(""),
++);
++
++const EVENTS_TEMPLATE = each(
++  "items",
++  line(
++    "E",
++    field("type"),
++    field("reason"),
++    field("message"),
++    field("count"),
++    // The newer events API fills in only eventTime.
++    "{{if .lastTimestamp}}{{js .lastTimestamp}}{{else}}{{with .eventTime}}{{js .}}{{end}}{{end}}",
++    field("involvedObject", "kind"),
++    field("involvedObject", "name"),
++  ),
++);
++
++const CONTEXTS_TEMPLATE = [
++  '{{with index . "current-context"}}D<{{js .}}{{"\\n"}}{{end}}',
++  each(
++    "contexts",
++    line("X", field("name"), field("context", "cluster"), field("context", "namespace")),
++  ),
++].join("");
++
++// A server started from the Dock may not have these on its PATH.
++const SETUP = `${DOCKER_PATH}:~/.rd/bin`;
++/** Nothing to type into: a login that asks for a password fails instead of waiting for one. */
++const KUBECTL = `${SETUP}
++k() { kubectl --context="$FACELIFT_K8S_CONTEXT" --request-timeout=10s "$@" </dev/null; }`;
++
++/** Reads names only. Without --raw, kubectl leaves credentials out of the config it prints. */
++export const SETUP_SCRIPT = `${SETUP}
++kubectl config view -o go-template="$FACELIFT_K8S_CONTEXTS" </dev/null || exit $?
++cd "$FACELIFT_K8S_ROOT" 2>/dev/null && command -v git >/dev/null || exit 0
++git config --get-regexp '^remote\\..*\\.url$' | sed 's/^[^ ]* /G</'
++git grep -hE -A5 '^kind: (Application|ApplicationSet|AppProject) *$' -- '*.yaml' '*.yml' | sed -nE 's/^  namespace: *["'"'"']?([a-z0-9-]+).*/M<\\1/p' | sort -u
++kubectl config view -o jsonpath='{range .contexts[*]}{.context.namespace}{"\\n"}{end}' | sort -u | while read -r ns
++do case "$ns" in ''|default) ;; *) git grep -qwF -e "$ns" && echo "W<$ns" ;; esac
++done
++exit 0`;
++
++export const setupEnv = (root: string) => ({
++  FACELIFT_K8S_ROOT: root,
++  FACELIFT_K8S_CONTEXTS: CONTEXTS_TEMPLATE,
++  FACELIFT_K8S_SCRIPT: SETUP_SCRIPT,
++});
++
++/**
++ * Apps, then pods. Someone who may not list apps everywhere can often still read them in the
++ * namespace Argo CD runs in, so those the repo names are tried next, then the usual ones.
++ */
++const LIST_SCRIPT = `${KUBECTL}
++apps() { k get applications.argoproj.io "$@" -o go-template="$FACELIFT_K8S_APPS" 2>&1; }
++argo=ok
++out=$(apps --all-namespaces) || case "$out" in
++  *"have a resource type"*|*"could not find the requested resource"*) argo=absent ;;
++  *"(Forbidden)"*)
++    argo=forbidden
++    out=
++    for ns in $FACELIFT_K8S_ARGO
++    do if some=$(apps --namespace="$ns"); then argo=ok; out="$out
++$some"; fi
++    done ;;
++  *) printf '%s\\n' "$out"; exit 1 ;;
++esac
++[ $argo = ok ] && printf '%s\\n' "$out"
++echo "T<$argo"
++if [ -n "$FACELIFT_K8S_NAMESPACE" ]
++then k get pods --namespace="$FACELIFT_K8S_NAMESPACE" -o go-template="$FACELIFT_K8S_PODS"
++else k get pods --all-namespaces -o go-template="$FACELIFT_K8S_PODS"
++fi`;
++
++const NAMESPACES_SCRIPT = `${KUBECTL}
++k get namespaces -o name || k get projects.project.openshift.io -o name`;
++
++/** OpenShift lists the namespaces someone may see as projects. */
++export const NAMESPACES_COMMAND = '(eval "$FACELIFT_K8S_NAMESPACES")';
++/** In a subshell, so "exit" doesn't end the terminal. */
++export const LIST_COMMAND = '(eval "$FACELIFT_K8S_SCRIPT")';
++
++const NAMESPACE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
++const OBJECT_NAME = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
++export const isNamespace = (value: string) => NAMESPACE.test(value);
++
++const USUAL_ARGO_NAMESPACES = ["argocd", "openshift-gitops"];
++
++export function listEnv(scope: KubernetesScope, argoNamespaces: ReadonlyArray<string>) {
++  const candidates = [...argoNamespaces, ...USUAL_ARGO_NAMESPACES, scope.namespace ?? ""];
++  return {
++    FACELIFT_K8S_CONTEXT: scope.context,
++    FACELIFT_K8S_NAMESPACE: scope.namespace ?? "",
++    FACELIFT_K8S_ARGO: [...new Set(candidates)].filter(isNamespace).slice(0, 6).join(" "),
++    FACELIFT_K8S_APPS: APPS_TEMPLATE,
++    FACELIFT_K8S_PODS: PODS_TEMPLATE,
++    FACELIFT_K8S_SCRIPT: LIST_SCRIPT,
++    FACELIFT_K8S_NAMESPACES: NAMESPACES_SCRIPT,
++  };
++}
++
++/** Events about one pod, or every warning in the namespace. */
++export function eventsEnv(scope: { context: string; namespace: string; pod: string | null }) {
++  if (!isNamespace(scope.namespace)) return null;
++  if (scope.pod !== null && !OBJECT_NAME.test(scope.pod)) return null;
++  const selector =
++    scope.pod === null
++      ? "type=Warning"
++      : `involvedObject.kind=Pod,involvedObject.name=${scope.pod}`;
++  return {
++    FACELIFT_K8S_CONTEXT: scope.context,
++    FACELIFT_K8S_EVENTS: EVENTS_TEMPLATE,
++    FACELIFT_K8S_SCRIPT: `${KUBECTL}
++k get events --namespace=${scope.namespace} --field-selector=${selector} -o go-template="$FACELIFT_K8S_EVENTS"`,
++  };
++}
++
++/**
++ * For the user's own shell, which may be zsh, bash or fish. A context can be named almost anything,
++ * so one that single quotes would not hold in all of them is refused.
++ */
++export function logsCommand(input: {
++  readonly context: string;
++  readonly namespace: string;
++  readonly pod: string;
++  readonly container: string;
++  /** The run before the last restart, which is where a crash says why. */
++  readonly previous: boolean;
++}): string | null {
++  const { context, namespace, pod, container } = input;
++  if (!/^[^'\\\u0000-\u001f\u007f]+$/.test(context)) return null;
++  if (!isNamespace(namespace) || !OBJECT_NAME.test(pod) || !isNamespace(container)) return null;
++  const mode = input.previous ? "--previous --tail=500" : "--follow --tail=200";
++  return `kubectl --context='${context}' --namespace=${namespace} logs ${mode} --container=${container} ${pod}`;
++}
+diff --git a/apps/web/src/components/kubernetes/kubernetesState.test.ts b/apps/web/src/components/kubernetes/kubernetesState.test.ts
+new file mode 100644
+index 00000000..be60f892
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/kubernetesState.test.ts
+@@ -0,0 +1,240 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  appEvents,
++  appsWereRead,
++  groupByApp,
++  kubernetesProblem,
++  type KubernetesPod,
++  parseEvents,
++  parseList,
++  parseNamespaces,
++  parseSetup,
++  podState,
++  repositoryKey,
++} from "./kubernetesState";
++
++const REPO = "github.com/acme/shop-gitops";
++const app = (name: string, target: string, rest: string[] = []) =>
++  [
++    `A<argocd<${name}<${target}<https://kubernetes.default.svc<<Healthy<<Synced<abc <Succeeded<<`,
++    ...(rest.length > 0 ? rest : ["S<https://github.com/acme/shop-gitops.git<charts/shop<<main"]),
++  ].join("\n");
++const pod = (name: string, owner: string, rest: string[] = [], phase = "Running") =>
++  [`P<shop-dev<${name}<2026-12-25T00:00:00Z<<<${owner}<${phase}<<`, "N<web", ...rest].join(
++    "\r\r\n",
++  );
++const RUNNING = "K<web<true<0<<<<<<<<<";
++
++const onePod = (rest: string[], phase?: string): KubernetesPod =>
++  parseList(pod("web-1", "ReplicaSet/web", rest, phase)).pods[0]!;
++
++describe("podState", () => {
++  it.each([
++    ["is fine when it runs", [RUNNING], "Running", { level: "ok", reason: "" }],
++    [
++      "gives the exit code behind a crash loop",
++      ["K<web<<4<CrashLoopBackOff<back-off 1m<<<<<Error<3<2026-12-25T01:00:00Z"],
++      "Running",
++      { level: "failed", reason: "CrashLoopBackOff", exitCode: 3 },
++    ],
++    [
++      "names running out of memory rather than the loop",
++      ["K<web<<4<CrashLoopBackOff<back-off<<<<<OOMKilled<137<2026-12-25T01:00:00Z"],
++      "Running",
++      { level: "failed", reason: "OOMKilled", exitCode: null },
++    ],
++    [
++      "says why an image can't be pulled",
++      ["K<web<<0<ImagePullBackOff<no such tag<<<<<<<"],
++      "Pending",
++      { level: "failed", reason: "ImagePullBackOff", message: "no such tag" },
++    ],
++    [
++      "finds a failing init container",
++      ["I<migrate<<1<<<ended<Error<1<<<<", "K<web<<0<PodInitializing<<<<<<<<"],
++      "Pending",
++      { level: "failed", container: "migrate", exitCode: 1 },
++    ],
++    [
++      "says why no node takes it",
++      ["Q<PodScheduled<Unschedulable<0/3 nodes are available"],
++      "Pending",
++      { level: "failed", reason: "Unschedulable", message: "0/3 nodes are available" },
++    ],
++    ["waits while it starts", ["K<web<<0<ContainerCreating<<<<<<<<"], "Pending", { level: "busy" }],
++    ["warns when it isn't ready", ["K<web<<0<<<<<<<<<"], "Running", { reason: "NotReady" }],
++    [
++      "treats a finished job as done",
++      ["K<web<<0<<<ended<Completed<<<<<"],
++      "Succeeded",
++      { level: "done" },
++    ],
++  ] as const)("%s", (_, lines, phase, expected) => {
++    expect(podState(onePod([...lines], phase))).toMatchObject(expected);
++  });
++});
++
++it("undoes the template's escapes and skips kubectl's own lines", () => {
++  const list = parseList(
++    [
++      "Warning: something is deprecated",
++      `P<shop-dev<web-1<<<<<Failed<Evicted<it\\'s \\"full\\" \\u003C\\u000A\\\\'x`,
++      "T<forbidden",
++    ].join("\n"),
++  );
++  expect(list.argo).toBe("forbidden");
++  expect(list.pods[0]!.message).toBe("it's \"full\" <\n\\'x");
++});
++
++describe("groupByApp", () => {
++  const list = parseList(
++    [
++      app("web-dev", "shop-dev", [
++        "S<git@github.com:acme/shop-gitops.git<charts/shop<<main",
++        "R<Deployment<shop-dev<web<Synced<<",
++        "R<CronJob<shop-dev<backup<Synced<<",
++      ]),
++      app("web-prod", "shop-prod"),
++      app("theirs", "shop-dev", ["S<https://github.com/acme/other<x<<main"]),
++      app("remote", "shop-dev").replace("https://kubernetes.default.svc", "https://elsewhere:6443"),
++      "T<ok",
++      pod("web-6bf9-x", "ReplicaSet/web-6bf9", [RUNNING]),
++      pod("backup-1-x", "Job/backup-29000", ["K<web<<0<<<ended<Error<1<<<<"], "Failed"),
++      pod("op-0", "StatefulSet/op", [RUNNING]).replace("<<<StatefulSet", "<<theirs<StatefulSet"),
++      pod("loose", "", [RUNNING]),
++    ].join("\n"),
++  );
++  const view = groupByApp(list, new Set([REPO]), "shop-dev");
++
++  it("puts the workspace's apps first and says which are out of view", () => {
++    expect(view.workspace.map((group) => group.app.name)).toEqual(["web-dev", "remote"]);
++    expect(view.other.map((group) => group.app.name)).toEqual(["theirs"]);
++    expect(view.hidden.map((group) => group.app.name)).toEqual(["web-prod"]);
++  });
++
++  it("finds an app's pods through its Deployments, CronJobs or release label", () => {
++    // The failed one is first and makes the app count as failing.
++    expect(view.workspace[0]).toMatchObject({
++      state: { level: "failed" },
++      pods: [{ name: "backup-1-x" }, { name: "web-6bf9-x" }],
++    });
++    expect(view.other[0]!.pods).toMatchObject([{ name: "op-0" }]);
++    expect(view.loose).toMatchObject([{ name: "loose" }]);
++  });
++
++  it("does not claim pods for an app that deploys to another cluster", () => {
++    const remote = view.workspace.find((group) => group.app.name === "remote")!;
++    expect(remote.app.inCluster).toBe(false);
++    expect(remote.pods).toEqual([]);
++  });
++});
++
++it("reports what Argo CD could not do even while the app counts as healthy", () => {
++  const list = parseList(
++    [app("web-dev", "shop-dev"), "C<ComparisonError<app path does not exist", "T<ok"].join("\n"),
++  );
++  expect(groupByApp(list, new Set([REPO]), null).workspace[0]!.state).toEqual({
++    level: "failed",
++    message: "app path does not exist",
++  });
++});
++
++it("picks the warnings about what an app deploys", () => {
++  const { apps } = parseList(
++    [app("web-dev", "shop-dev"), "R<Deployment<shop-dev<web<Synced<<", "T<ok"].join("\n"),
++  );
++  const events = parseEvents(
++    [
++      "E<Warning<FailedCreate<exceeded quota<3<2026-12-25T01:00:00Z<ReplicaSet<web-6bf9",
++      "E<Warning<FailedCreate<not ours<1<2026-12-25T02:00:00Z<ReplicaSet<web-admin-6bf9",
++      "E<Warning<BackOff<in the pod's row<1<2026-12-25T03:00:00Z<Pod<web-6bf9-x",
++    ].join("\n"),
++  );
++  expect(appEvents(apps[0]!, events)).toMatchObject([{ message: "exceeded quota", count: 3 }]);
++});
++
++it.each([
++  "https://github.com/Acme/shop-gitops.git",
++  "git@github.com:acme/shop-gitops.git",
++  "ssh://git@github.com:22/acme/shop-gitops",
++  "https://user:token@github.com/acme/shop-gitops/",
++])("reads %s as the same repository", (url) => {
++  expect(repositoryKey(url)).toBe(REPO);
++});
++
++it("matches Bitbucket's web and SSH addresses", () => {
++  const key = "git.example.com/team/shop";
++  expect(repositoryKey("https://git.example.com/bitbucket/scm/team/shop.git")).toBe(key);
++  expect(repositoryKey("ssh://git@git.example.com:7999/team/shop.git")).toBe(key);
++});
++
++it("reads contexts and what the workspace says", () => {
++  const setup = parseSetup(
++    "D<dev\nX<dev<cluster-a<shop-dev\nX<team/api:6443/me<cluster-b<\nG<git@github.com:acme/shop-gitops.git\nM<shop-gitops\nW<shop-dev",
++  );
++  expect(setup).toEqual({
++    contexts: [
++      { name: "dev", cluster: "cluster-a", namespace: "shop-dev" },
++      { name: "team/api:6443/me", cluster: "cluster-b", namespace: "" },
++    ],
++    currentContext: "dev",
++    repositories: new Set([REPO]),
++    argoNamespaces: ["shop-gitops"],
++    mentioned: new Set(["shop-dev"]),
++  });
++});
++
++it("reads namespaces and OpenShift projects", () => {
++  expect(
++    parseNamespaces(
++      "Error from server (Forbidden): no\nproject.project.openshift.io/a\nnamespace/b",
++    ),
++  ).toEqual(["a", "b"]);
++});
++
++describe("kubernetesProblem", () => {
++  it.each([
++    ["sh: kubectl: command not found", 127, { kind: "not-installed" }],
++    ["error: You must be logged in to the server (Unauthorized)", 1, { kind: "signed-out" }],
++    [
++      'E1225 12:00:00.1 1 memcache.go:265] "Unhandled Error"\nThe connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?',
++      1,
++      { kind: "unreachable" },
++    ],
++    [
++      'Error from server (Forbidden): pods is forbidden: User "me" cannot list resource "pods"',
++      1,
++      { kind: "forbidden" },
++    ],
++  ] as const)("reads %s", (output, code, expected) => {
++    expect(kubernetesProblem(output, code)).toMatchObject(expected);
++  });
++
++  it("passes on what kubectl said about a proxy, without a login in its address", () => {
++    expect(
++      kubernetesProblem("Unable to connect to the server: Proxy Authentication Required", 1),
++    ).toEqual({
++      kind: "unreachable",
++      detail: "Unable to connect to the server: Proxy Authentication Required",
++    });
++    const problem = kubernetesProblem(
++      "Unable to connect to the server: proxyconnect http://me:hunter2@proxy.example.com:8080 failed",
++      1,
++    );
++    expect(JSON.stringify(problem)).not.toContain("hunter2");
++  });
++
++  it("never repeats the objects kubectl prints after a template error", () => {
++    const problem = kubernetesProblem(
++      "error: error executing template\n\traw data was:\n\tmap[env:[password]]",
++      1,
++    );
++    expect(JSON.stringify(problem)).not.toContain("password");
++  });
++});
++
++it("keeps the apps when only the pods were refused", () => {
++  expect(appsWereRead("A<x\r\nT<ok\r\nError from server (Forbidden)")).toBe(true);
++  expect(appsWereRead("T<forbidden\nError from server (Forbidden)")).toBe(false);
++});
+diff --git a/apps/web/src/components/kubernetes/kubernetesState.ts b/apps/web/src/components/kubernetes/kubernetesState.ts
+new file mode 100644
+index 00000000..3111d4d5
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/kubernetesState.ts
+@@ -0,0 +1,492 @@
++export interface KubernetesContext {
++  readonly name: string;
++  readonly cluster: string;
++  readonly namespace: string;
++}
++
++export interface KubernetesSetup {
++  readonly contexts: ReadonlyArray<KubernetesContext>;
++  readonly currentContext: string;
++  /** Where the workspace's git remotes point, ready to compare. */
++  readonly repositories: ReadonlySet<string>;
++  /** Where the workspace's own files put Argo CD resources. */
++  readonly argoNamespaces: ReadonlyArray<string>;
++  /** Namespaces of contexts that the workspace's files mention. */
++  readonly mentioned: ReadonlySet<string>;
++}
++
++export interface ArgoResource {
++  readonly kind: string;
++  readonly namespace: string;
++  readonly name: string;
++  readonly sync: string;
++  /** Empty when Argo CD doesn't store it, as version 3 doesn't by default. */
++  readonly health: string;
++  readonly message: string;
++}
++
++export interface ArgoSource {
++  readonly repository: string;
++  readonly path: string;
++  readonly revision: string;
++}
++
++export interface ArgoApp {
++  readonly key: string;
++  readonly namespace: string;
++  readonly name: string;
++  /** Where its resources go. */
++  readonly target: string;
++  /** False when Argo CD deploys it to another cluster, whose pods are not in view. */
++  readonly inCluster: boolean;
++  /** The other cluster. */
++  readonly cluster: string;
++  readonly health: string;
++  readonly healthMessage: string;
++  readonly sync: string;
++  readonly revisions: ReadonlyArray<string>;
++  readonly operation: { readonly phase: string; readonly message: string };
++  readonly sources: ReadonlyArray<ArgoSource>;
++  readonly conditions: ReadonlyArray<{ readonly type: string; readonly message: string }>;
++  readonly resources: ReadonlyArray<ArgoResource>;
++}
++
++export interface PodContainer {
++  readonly name: string;
++  readonly init: boolean;
++  readonly ready: boolean;
++  readonly restarts: number;
++  readonly waiting: { readonly reason: string; readonly message: string };
++  readonly ended: {
++    readonly reason: string;
++    readonly code: number;
++    readonly message: string;
++  } | null;
++  readonly last: { readonly reason: string; readonly code: number; readonly at: string } | null;
++}
++
++export interface KubernetesPod {
++  readonly key: string;
++  readonly namespace: string;
++  readonly name: string;
++  readonly createdAt: string;
++  readonly deleting: boolean;
++  /** The app.kubernetes.io/instance label: the Helm release, usually named like the app. */
++  readonly instance: string;
++  readonly owner: { readonly kind: string; readonly name: string } | null;
++  readonly phase: string;
++  readonly reason: string;
++  readonly message: string;
++  /** Every container's name, also of ones that have no status yet. */
++  readonly containerNames: ReadonlyArray<string>;
++  readonly containers: ReadonlyArray<PodContainer>;
++  /** Conditions that are not met. */
++  readonly unmet: ReadonlyArray<{
++    readonly type: string;
++    readonly reason: string;
++    readonly message: string;
++  }>;
++}
++
++export interface KubernetesEvent {
++  readonly type: string;
++  readonly reason: string;
++  readonly message: string;
++  readonly count: number;
++  readonly at: string;
++  readonly kind: string;
++  readonly name: string;
++}
++
++export type ArgoAccess = "ok" | "absent" | "forbidden";
++
++export interface KubernetesList {
++  readonly argo: ArgoAccess;
++  readonly apps: ReadonlyArray<ArgoApp>;
++  readonly pods: ReadonlyArray<KubernetesPod>;
++}
++
++/** Apps were read even if the pods after them could not be, which happens without access to them. */
++export const appsWereRead = (output: string) => /(?:^|\n)T<ok\r*(?:\n|$)/.test(output);
++
++/** Undoes the template's "js" escapes, which are JSON's plus an escaped single quote. */
++function unescape(value: string): string {
++  return value.replace(/\\(?:u([0-9A-Fa-f]{4})|(.))/g, (_, code?: string, plain?: string) =>
++    code ? String.fromCharCode(Number.parseInt(code, 16)) : plain!,
++  );
++}
++
++/** Lines the templates did not print, such as kubectl's warnings, are left out. */
++function records(output: string, tags: string): Array<[tag: string, ...fields: string[]]> {
++  return output.split(/\r*\n/).flatMap((text) => {
++    if (text[1] !== "<" || !tags.includes(text[0]!)) return [];
++    const [tag, ...fields] = text.split("<");
++    return [[tag!, ...fields.map(unescape)] as [string, ...string[]]];
++  });
++}
++
++/** One spelling for the ways to write a git URL, without any login in it. */
++export function repositoryKey(url: string): string {
++  const match = /^(?:[a-z+]+:\/\/)?(?:[^@/]*@)?([^/:]+)(?::\d+(?=\/))?[/:]+(.+)$/i.exec(url.trim());
++  if (!match) return "";
++  const path = match[2]!.replace(/\/+$/, "").replace(/\.git$/i, "");
++  // Bitbucket's HTTPS URLs start with /scm/, or with a prefix before it. Its SSH ones have neither.
++  return `${match[1]}/${path.replace(/^(?:.*\/)?scm\//i, "")}`.toLowerCase();
++}
++
++export function parseSetup(output: string): KubernetesSetup {
++  const contexts: KubernetesContext[] = [];
++  const repositories = new Set<string>();
++  const argoNamespaces: string[] = [];
++  const mentioned = new Set<string>();
++  let currentContext = "";
++  for (const [tag, ...f] of records(output, "XDGMW")) {
++    if (tag === "X") contexts.push({ name: f[0]!, cluster: f[1]!, namespace: f[2]! });
++    else if (tag === "D") currentContext = f[0]!;
++    else if (tag === "M") argoNamespaces.push(f[0]!);
++    else if (tag === "W") mentioned.add(f[0]!);
++    else repositories.add(repositoryKey(f[0]!));
++  }
++  repositories.delete("");
++  return { contexts, currentContext, repositories, argoNamespaces, mentioned };
++}
++
++export const parseNamespaces = (output: string): ReadonlyArray<string> =>
++  output.split(/\r*\n/).flatMap((text) => {
++    const name = /^(?:namespace|project\.project\.openshift\.io)\/([a-z0-9-]+)$/.exec(text)?.[1];
++    return name ? [name] : [];
++  });
++
++const IN_CLUSTER = /^https:\/\/kubernetes\.default\.svc(?:\.cluster\.local)?(?::443)?\/?$/;
++
++type Mutable<T> = { -readonly [K in keyof T]: T[K] extends ReadonlyArray<infer A> ? A[] : T[K] };
++
++export function parseList(output: string): KubernetesList {
++  let argo: ArgoAccess = "absent";
++  const apps = new Map<string, Mutable<ArgoApp>>();
++  const pods: Array<Mutable<KubernetesPod>> = [];
++  let app: Mutable<ArgoApp> | undefined;
++  let pod: Mutable<KubernetesPod> | undefined;
++  for (const [tag, ...f] of records(output, "ASCRTPNIKQ")) {
++    if (tag === "T") argo = f[0] as ArgoAccess;
++    else if (tag === "A") {
++      const [namespace, name, target, server, cluster] = f as [
++        string,
++        string,
++        string,
++        string,
++        string,
++      ];
++      app = {
++        key: `${namespace}/${name}`,
++        namespace,
++        name,
++        target,
++        inCluster: server === "" ? cluster === "in-cluster" : IN_CLUSTER.test(server),
++        cluster: cluster || server,
++        health: f[5]!,
++        healthMessage: f[6]!,
++        sync: f[7]!,
++        revisions: f[8]!.split(" ").filter(Boolean),
++        operation: { phase: f[9]!, message: f[10]! },
++        sources: [],
++        conditions: [],
++        resources: [],
++      };
++      // The same namespace can be asked twice.
++      apps.set(app.key, app);
++    } else if (tag === "S") {
++      app?.sources.push({
++        repository: repositoryKey(f[0]!),
++        path: f[1]! || f[2]!,
++        revision: f[3]! || "HEAD",
++      });
++    } else if (tag === "C") app?.conditions.push({ type: f[0]!, message: f[1]! });
++    else if (tag === "R") {
++      app?.resources.push({
++        kind: f[0]!,
++        namespace: f[1]!,
++        name: f[2]!,
++        sync: f[3]!,
++        health: f[4]!,
++        message: f[5]!,
++      });
++    } else if (tag === "P") {
++      const owner = /^([^/]+)\/(.+)$/.exec(f[5]!);
++      pod = {
++        key: `${f[0]}/${f[1]}`,
++        namespace: f[0]!,
++        name: f[1]!,
++        createdAt: f[2]!,
++        deleting: f[3] !== "",
++        instance: f[4]!,
++        owner: owner ? { kind: owner[1]!, name: owner[2]! } : null,
++        phase: f[6]!,
++        reason: f[7]!,
++        message: f[8]!,
++        containerNames: [],
++        containers: [],
++        unmet: [],
++      };
++      pods.push(pod);
++    } else if (tag === "N") pod?.containerNames.push(f[0]!);
++    else if (tag === "Q") pod?.unmet.push({ type: f[0]!, reason: f[1]!, message: f[2]! });
++    else {
++      pod?.containers.push({
++        name: f[0]!,
++        init: tag === "I",
++        ready: f[1] === "true",
++        restarts: Number(f[2]),
++        waiting: { reason: f[3]!, message: f[4]! },
++        ended: f[5] === "" ? null : { reason: f[6]!, code: Number(f[7]), message: f[8]! },
++        last: f[11] === "" ? null : { reason: f[9]!, code: Number(f[10]), at: f[11]! },
++      });
++    }
++  }
++  return { argo, apps: [...apps.values()], pods };
++}
++
++export const parseEvents = (output: string): ReadonlyArray<KubernetesEvent> =>
++  records(output, "E")
++    .map(([, ...f]) => ({
++      type: f[0]!,
++      reason: f[1]!,
++      message: f[2]!,
++      count: Number(f[3]) || 1,
++      at: f[4]!,
++      kind: f[5]!,
++      name: f[6]!,
++    }))
++    .sort((left, right) => right.at.localeCompare(left.at));
++
++export type KubernetesProblem =
++  | { readonly kind: "not-installed" | "signed-out" }
++  /** `detail` is what kubectl said. Empty when it never answered. */
++  | { readonly kind: "unreachable" | "forbidden" | "failed"; readonly detail: string };
++
++export function kubernetesProblem(output: string, exitCode: number): KubernetesProblem {
++  if (exitCode === 127) return { kind: "not-installed" };
++  // kubectl repeats lower-level errors first, each with a time in front, and says it plainly last.
++  // After a template error it prints the whole object, which must not reach the screen.
++  const plain = output
++    .split(/\r*\n/)
++    .filter((text) => text.trim() !== "" && !/^[EWI]\d{4} /.test(text) && !/^[A-Z]</.test(text));
++  const detail = (
++    plain.find((text) => /^(error|Error from server|Unable to connect)/i.test(text)) ??
++    plain[0] ??
++    ""
++  )
++    // A proxy address can have a login in it.
++    .replace(/\/\/[^/@\s]*@/g, "//")
++    .slice(0, 400);
++  if (
++    /unauthorized|must be logged in|provide credentials|token.*expired|expired.*token|invalid_grant|oauth2|getting credentials/i.test(
++      detail,
++    )
++  ) {
++    return { kind: "signed-out" };
++  }
++  if (
++    /unable to connect|connection to the server|was refused|i\/o timeout|deadline exceeded|no such host|timed? ?out/i.test(
++      detail,
++    )
++  ) {
++    return { kind: "unreachable", detail };
++  }
++  return { kind: /forbidden/i.test(detail) ? "forbidden" : "failed", detail };
++}
++
++export type Level = "failed" | "warning" | "busy" | "ok" | "done";
++
++export interface PodState {
++  readonly level: Level;
++  /** Kubernetes' own word for it, such as CrashLoopBackOff. Empty when all is well. */
++  readonly reason: string;
++  /** The exit code behind it, when there is one. */
++  readonly exitCode: number | null;
++  readonly message: string;
++  /** The container it is about. */
++  readonly container: string | null;
++}
++
++const STARTING = new Set(["", "ContainerCreating", "PodInitializing"]);
++
++/** What is wrong with a pod, in the order someone would look for it. */
++export function podState(pod: KubernetesPod): PodState {
++  const say = (level: Level, reason = "", message = "", container: string | null = null) => ({
++    level,
++    reason,
++    message,
++    container,
++    exitCode: null,
++  });
++  if (pod.deleting) return say("busy", "Terminating");
++  if (pod.phase === "Succeeded") return say("done", "Completed");
++  for (const container of pod.containers) {
++    const { waiting, ended, last } = container;
++    if (!STARTING.has(waiting.reason)) {
++      const crashed = waiting.reason === "CrashLoopBackOff" ? last : null;
++      return {
++        level: "failed",
++        reason: crashed?.reason === "OOMKilled" ? "OOMKilled" : waiting.reason,
++        message: waiting.message,
++        container: container.name,
++        exitCode: crashed && crashed.reason !== "OOMKilled" ? crashed.code : null,
++      };
++    }
++    if (ended && ended.code !== 0) {
++      const { reason, message, code } = ended;
++      return {
++        level: "failed",
++        reason: reason || "Error",
++        message,
++        container: container.name,
++        exitCode: code,
++      };
++    }
++  }
++  if (pod.phase === "Failed") return say("failed", pod.reason || "Failed", pod.message);
++  const unscheduled = pod.unmet.find(({ type }) => type === "PodScheduled");
++  if (unscheduled) return say("failed", unscheduled.reason || "Unschedulable", unscheduled.message);
++  if (pod.phase === "Unknown") return say("warning", "Unknown", pod.message);
++  if (pod.phase !== "Running") return say("busy", "Starting");
++  const unready = pod.containers.find(({ init, ready, ended }) => !init && !ready && !ended);
++  if (unready) return say("warning", "NotReady", "", unready.name);
++  return say("ok");
++}
++
++export const podRestarts = (pod: KubernetesPod) =>
++  pod.containers.reduce((sum, { restarts }) => sum + restarts, 0);
++
++const BAD_HEALTH = new Set(["Degraded", "Missing"]);
++const isError = (type: string) => /Error$/.test(type);
++
++export interface AppState {
++  readonly level: Level;
++  /** What Argo CD says went wrong. Null when it says nothing, or only that a pod is failing. */
++  readonly message: string | null;
++}
++
++export function appState(app: ArgoApp, pods: ReadonlyArray<KubernetesPod>): AppState {
++  const condition = app.conditions.find(({ type }) => isError(type));
++  const syncFailed = app.operation.phase === "Failed" || app.operation.phase === "Error";
++  const unhealthy = app.resources.find(({ health }) => BAD_HEALTH.has(health));
++  const message =
++    condition?.message ||
++    (syncFailed ? app.operation.message : "") ||
++    app.healthMessage ||
++    unhealthy?.message ||
++    null;
++  const failing = pods.some((pod) => podState(pod).level === "failed");
++  // "Missing" alone is an app nobody has synced yet.
++  if (condition || syncFailed || app.health === "Degraded" || failing) {
++    return { level: "failed", message };
++  }
++  if (app.health === "Progressing" || app.operation.phase === "Running") {
++    return { level: "busy", message };
++  }
++  if (app.sync === "OutOfSync" || app.health !== "Healthy") return { level: "warning", message };
++  return { level: "ok", message };
++}
++
++/** The objects a pod or its controller may have been made from, nearest first. */
++export function originsOf(kind: string, name: string): ReadonlyArray<string> {
++  const base = name.replace(/-[a-z0-9]+$/, "");
++  const parents: Record<string, ReadonlyArray<string>> = {
++    ReplicaSet: ["Deployment", "Rollout"],
++    ReplicationController: ["DeploymentConfig"],
++    Job: ["CronJob"],
++  };
++  return [
++    `${kind}/${name}`,
++    ...(base === name ? [] : (parents[kind] ?? []).map((parent) => `${parent}/${base}`)),
++  ];
++}
++
++export interface AppGroup {
++  readonly app: ArgoApp;
++  readonly pods: ReadonlyArray<KubernetesPod>;
++  readonly state: AppState;
++}
++
++export interface KubernetesView {
++  /** Apps from the workspace's own repositories. */
++  readonly workspace: ReadonlyArray<AppGroup>;
++  readonly other: ReadonlyArray<AppGroup>;
++  /** The workspace's apps that deploy to a namespace not in view. */
++  readonly hidden: ReadonlyArray<AppGroup>;
++  /** Pods no app in view accounts for. */
++  readonly loose: ReadonlyArray<KubernetesPod>;
++}
++
++const RANK: Record<Level, number> = { failed: 0, warning: 1, busy: 2, ok: 3, done: 4 };
++
++export function groupByApp(
++  list: KubernetesList,
++  repositories: ReadonlySet<string>,
++  namespace: string | null,
++): KubernetesView {
++  const byResource = new Map<string, ArgoApp>();
++  const byRelease = new Map<string, ArgoApp>();
++  for (const app of list.apps) {
++    if (!app.inCluster) continue;
++    byRelease.set(`${app.target}/${app.name}`, app);
++    for (const { kind, namespace: ns, name } of app.resources) {
++      byResource.set(`${ns || app.target}/${kind}/${name}`, app);
++    }
++  }
++  const podsOf = new Map<string, KubernetesPod[]>();
++  const loose: KubernetesPod[] = [];
++  for (const pod of list.pods) {
++    const origins = pod.owner ? originsOf(pod.owner.kind, pod.owner.name) : [`Pod/${pod.name}`];
++    const app =
++      origins
++        .map((origin) => byResource.get(`${pod.namespace}/${origin}`))
++        .find((found) => found !== undefined) ??
++      // An operator's pods have a controller Argo CD doesn't know.
++      byRelease.get(`${pod.namespace}/${pod.instance}`);
++    if (!app) loose.push(pod);
++    else podsOf.set(app.key, [...(podsOf.get(app.key) ?? []), pod]);
++  }
++  const groups = list.apps
++    .map((app) => {
++      const pods = sortPods(podsOf.get(app.key) ?? []);
++      return { app, pods, state: appState(app, pods) };
++    })
++    .toSorted(
++      (left, right) =>
++        RANK[left.state.level] - RANK[right.state.level] ||
++        left.app.key.localeCompare(right.app.key),
++    );
++  const inView = ({ app, pods }: AppGroup) =>
++    namespace === null ||
++    app.target === namespace ||
++    app.namespace === namespace ||
++    pods.length > 0;
++  const isOwn = ({ app }: AppGroup) =>
++    app.sources.some(({ repository }) => repositories.has(repository));
++  return {
++    workspace: groups.filter((group) => isOwn(group) && inView(group)),
++    other: groups.filter((group) => !isOwn(group) && inView(group)),
++    hidden: groups.filter((group) => isOwn(group) && !inView(group)),
++    loose: sortPods(loose),
++  };
++}
++
++export const sortPods = (pods: ReadonlyArray<KubernetesPod>) =>
++  pods.toSorted(
++    (left, right) =>
++      RANK[podState(left).level] - RANK[podState(right).level] || left.key.localeCompare(right.key),
++  );
++
++/** Warnings about what an app deploys, such as a quota that keeps its pods from being made. */
++export function appEvents(app: ArgoApp, events: ReadonlyArray<KubernetesEvent>) {
++  const own = new Set(app.resources.map(({ kind, name }) => `${kind}/${name}`));
++  return events.filter(
++    // A pod's own row has its events.
++    ({ kind, name }) => kind !== "Pod" && originsOf(kind, name).some((origin) => own.has(origin)),
++  );
++}
++
++export const shortRevision = (revision: string) =>
++  /^[0-9a-f]{40}$/.test(revision) ? revision.slice(0, 7) : revision;
+diff --git a/apps/web/src/components/kubernetes/useKubernetes.ts b/apps/web/src/components/kubernetes/useKubernetes.ts
+new file mode 100644
+index 00000000..c3645985
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/useKubernetes.ts
+@@ -0,0 +1,254 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
++import { msg, useMessages } from "gt-react";
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { focusTerminal } from "../../lib/terminalFocus";
++import { useRightPanelStore } from "../../rightPanelStore";
++import { createDockerShell, type DockerShell } from "../docker/dockerShell";
++import { useDockerTerminal } from "../docker/useDocker";
++import {
++  eventsEnv,
++  type KubernetesScope,
++  LIST_COMMAND,
++  listEnv,
++  NAMESPACES_COMMAND,
++  setupEnv,
++} from "./kubernetesCommands";
++import {
++  appsWereRead,
++  type KubernetesEvent,
++  type KubernetesList,
++  type KubernetesProblem,
++  kubernetesProblem,
++  type KubernetesSetup,
++  parseEvents,
++  parseList,
++  parseNamespaces,
++  parseSetup,
++} from "./kubernetesState";
++
++/** Slower than Docker's: this asks a cluster other people use too. */
++const REFRESH_MS = 15_000;
++const TIMEOUT_MS = 30_000;
++
++type Answer<T> = { readonly value: T } | { readonly problem: KubernetesProblem };
++
++const scopeKey = (scope: KubernetesScope) => JSON.stringify([scope.context, scope.namespace]);
++
++/** The machine's contexts and what the workspace's files say. Read once per visit, or on retry. */
++export function useKubernetesSetup(threadRef: ScopedThreadRef, root: string, active: boolean) {
++  const m = useMessages();
++  const { terminal } = useDockerTerminal(threadRef);
++  const [answer, setAnswer] = useState<Answer<KubernetesSetup> | null>(null);
++  const readNow = useRef<() => void>(() => {});
++  const load = useEffectEvent(async (shell: DockerShell): Promise<Answer<KubernetesSetup>> => {
++    const result = await shell.run(LIST_COMMAND, TIMEOUT_MS);
++    if (!result.ok) {
++      const detail = result.reason ?? m(msg("The terminal did not answer."));
++      return { problem: { kind: "failed", detail } };
++    }
++    return result.exitCode === 0
++      ? { value: parseSetup(result.output) }
++      : { problem: kubernetesProblem(result.output, result.exitCode) };
++  });
++  const openShell = useEffectEvent((folder: string) =>
++    createDockerShell(terminal, setupEnv(folder)),
++  );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reads kubectl's config on the server when the tab is shown.
++  useEffect(() => {
++    if (!active) return;
++    let stopped = false;
++    const shell = openShell(root);
++    const read = () =>
++      void load(shell).then((next) => {
++        if (!stopped) setAnswer(next);
++      });
++    readNow.current = read;
++    read();
++    return () => {
++      stopped = true;
++      readNow.current = () => {};
++      shell.dispose();
++    };
++  }, [active, root]);
++
++  return {
++    answer,
++    retry: () => {
++      setAnswer(null);
++      readNow.current();
++    },
++  };
++}
++
++export interface KubernetesReading {
++  readonly list: KubernetesList;
++  /** Why the pods are missing from it. */
++  readonly podsProblem: KubernetesProblem | null;
++}
++
++/** Apps and pods in `scope`, kept current while `active`. */
++export function useKubernetesList(
++  threadRef: ScopedThreadRef,
++  scope: KubernetesScope | null,
++  argoNamespaces: ReadonlyArray<string>,
++  active: boolean,
++) {
++  const { terminal } = useDockerTerminal(threadRef);
++  const key = scope === null ? null : scopeKey(scope);
++  // Each answer carries the scope it was read from, so one cluster's pods never show under another's name.
++  const [reading, setReading] = useState<{ key: string; answer: Answer<KubernetesReading> } | null>(
++    null,
++  );
++  const [names, setNames] = useState<{ context: string; list: ReadonlyArray<string> } | null>(null);
++  const [refreshing, setRefreshing] = useState(false);
++  const lastAnswer = useRef<string | null>(null);
++  const refreshNow = useRef<() => Promise<void>>(async () => {});
++
++  const openShell = useEffectEvent(() =>
++    createDockerShell(terminal, listEnv(scope!, argoNamespaces)),
++  );
++  const load = useEffectEvent(
++    async (shell: DockerShell, readKey: string, isCurrent: () => boolean) => {
++      setRefreshing(true);
++      const result = await shell.run(LIST_COMMAND, TIMEOUT_MS);
++      if (!isCurrent()) return;
++      setRefreshing(false);
++      const raw = JSON.stringify([readKey, result]);
++      // Most refreshes change nothing, so they render nothing.
++      if (raw === lastAnswer.current) return;
++      lastAnswer.current = raw;
++      const answer = (): Answer<KubernetesReading> => {
++        if (!result.ok) {
++          return {
++            problem: result.reason
++              ? { kind: "failed", detail: result.reason }
++              : { kind: "unreachable", detail: "" },
++          };
++        }
++        const problem =
++          result.exitCode === 0 ? null : kubernetesProblem(result.output, result.exitCode);
++        if (problem && !(problem.kind === "forbidden" && appsWereRead(result.output))) {
++          return { problem };
++        }
++        return { value: { list: parseList(result.output), podsProblem: problem } };
++      };
++      setReading({ key: readKey, answer: answer() });
++    },
++  );
++  const loadNames = useEffectEvent(async (shell: DockerShell, isCurrent: () => boolean) => {
++    if (scope === null || names?.context === scope.context) return;
++    const { context } = scope;
++    const result = await shell.run(NAMESPACES_COMMAND, TIMEOUT_MS);
++    if (isCurrent() && result.ok) setNames({ context, list: parseNamespaces(result.output) });
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the cluster, which reports no changes of its own, for as long as the tab is shown.
++  useEffect(() => {
++    if (!active || key === null) return;
++    const shell = openShell();
++    let stopped = false;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const isCurrent = () => !stopped;
++    const refresh = async () => {
++      clearTimeout(timer);
++      await load(shell, key, isCurrent);
++      clearTimeout(timer);
++      if (!stopped && document.visibilityState === "visible") {
++        timer = setTimeout(() => void refresh(), REFRESH_MS);
++      }
++    };
++    const onVisibilityChange = () => {
++      if (document.visibilityState === "visible") void refresh();
++      else clearTimeout(timer);
++    };
++    refreshNow.current = refresh;
++    void refresh().then(() => loadNames(shell, isCurrent));
++    document.addEventListener("visibilitychange", onVisibilityChange);
++    return () => {
++      stopped = true;
++      refreshNow.current = async () => {};
++      clearTimeout(timer);
++      document.removeEventListener("visibilitychange", onVisibilityChange);
++      shell.dispose();
++    };
++  }, [active, key]);
++
++  return {
++    /** Null until this scope's first answer. */
++    answer: reading !== null && reading.key === key ? reading.answer : null,
++    /** Empty when the cluster doesn't let this user list them. */
++    namespaces: names !== null && names.context === scope?.context ? names.list : [],
++    refreshing,
++    refresh: () => void refreshNow.current(),
++  };
++}
++
++/** Events of one pod, or a namespace's warnings when `pod` is null. Read once, when mounted. */
++export function useKubernetesEvents(
++  threadRef: ScopedThreadRef,
++  target: { readonly context: string; readonly namespace: string; readonly pod: string | null },
++) {
++  const { terminal } = useDockerTerminal(threadRef);
++  const [answer, setAnswer] = useState<Answer<ReadonlyArray<KubernetesEvent>> | null>(null);
++  const openShell = useEffectEvent(() => {
++    const env = eventsEnv(target);
++    return env === null ? null : createDockerShell(terminal, env);
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Asks the cluster once, when the row opens.
++  useEffect(() => {
++    const shell = openShell();
++    if (!shell) return;
++    let stopped = false;
++    void shell.run(LIST_COMMAND, TIMEOUT_MS).then((result) => {
++      shell.dispose();
++      if (stopped) return;
++      setAnswer(
++        !result.ok
++          ? { problem: { kind: "unreachable", detail: "" } }
++          : result.exitCode === 0
++            ? { value: parseEvents(result.output) }
++            : { problem: kubernetesProblem(result.output, result.exitCode) },
++      );
++    });
++    return () => {
++      stopped = true;
++      shell.dispose();
++    };
++  }, []);
++  return answer;
++}
++
++/** Runs a command in a terminal tab the user keeps. */
++export function useOpenInTerminal(threadRef: ScopedThreadRef) {
++  const { terminal, actions } = useDockerTerminal(threadRef);
++  const open = async (command: string) => {
++    const launched = actions.launchTerminal({
++      place: (terminalId) => useRightPanelStore.getState().openTerminal(threadRef, terminalId),
++    });
++    if (!launched) return;
++    const { terminalId } = launched;
++    focusTerminal(threadRef, terminalId);
++    if ((await launched.result)._tag !== "Success") return;
++    // Input sent before the prompt can make the shell quit without running it.
++    await new Promise<void>((resolve) => {
++      let unwatch = () => {};
++      const finish = () => {
++        clearTimeout(timer);
++        unwatch();
++        resolve();
++      };
++      const timer = setTimeout(finish, 5_000);
++      unwatch = terminal.watch(terminalId, (text, ended) => {
++        if (text.trim() !== "" || ended) setTimeout(finish, 100);
++      });
++    });
++    await actions.writeToTerminal(terminalId, projectScriptTerminalInput(command), () => {});
++  };
++  return (command: string | null) => {
++    if (command !== null) void open(command);
++  };
++}
+diff --git a/apps/web/src/components/kubernetes/useProblemText.ts b/apps/web/src/components/kubernetes/useProblemText.ts
+new file mode 100644
+index 00000000..c294686f
+--- /dev/null
++++ b/apps/web/src/components/kubernetes/useProblemText.ts
+@@ -0,0 +1,31 @@
++import { useGT } from "gt-react";
++
++import type { KubernetesProblem } from "./kubernetesState";
++
++export function useProblemText() {
++  const gt = useGT();
++  return (problem: KubernetesProblem): { title: string; detail: string; raw?: string } => {
++    switch (problem.kind) {
++      case "not-installed":
++        return {
++          title: gt`kubectl isn't installed`,
++          detail: gt`Install kubectl on this machine to see its clusters.`,
++        };
++      case "signed-out":
++        return {
++          title: gt`Your login has expired`,
++          detail: gt`Sign in to this cluster again in a terminal, such as with "oc login", then try again.`,
++        };
++      case "unreachable":
++        return {
++          title: gt`The cluster doesn't answer`,
++          detail: gt`Check your network, VPN or proxy.`,
++          raw: problem.detail,
++        };
++      case "forbidden":
++        return { title: gt`No access`, detail: problem.detail };
++      case "failed":
++        return { title: gt`Could not read the cluster`, detail: problem.detail };
++    }
++  };
++}
+diff --git a/apps/web/src/lib/copyThreadReference.ts b/apps/web/src/lib/copyThreadReference.ts
+index 00929954..3205ec3d 100644
+--- a/apps/web/src/lib/copyThreadReference.ts
++++ b/apps/web/src/lib/copyThreadReference.ts
+@@ -324,6 +324,7 @@ export function resolveActiveReferenceCopyTarget(
+       case "pull-requests":
+       case "subagents":
+       case "docker":
++      case "kubernetes":
+       case "device":
+       case "terminal":
+       case "workflow-run":
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 8cca22c7..828aae34 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -31,6 +31,7 @@ const RIGHT_PANEL_KINDS = [
+   "pull-requests",
+   "subagents",
+   "docker",
++  "kubernetes",
+   "issue",
+   "thread",
+   "linked-thread",
+@@ -96,6 +97,7 @@ export type RightPanelSurface =
+   | { id: "pull-requests"; kind: "pull-requests" }
+   | { id: "subagents"; kind: "subagents" }
+   | { id: "docker"; kind: "docker" }
++  | { id: "kubernetes"; kind: "kubernetes" }
+   /**
+    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
+    * the reference lives in the id so several issues can stay open as peer tabs.
+@@ -366,6 +368,8 @@ const singletonSurface = (
+       return { id: "subagents", kind };
+     case "docker":
+       return { id: "docker", kind };
++    case "kubernetes":
++      return { id: "kubernetes", kind };
+     case "device":
+       return { id: "device", kind };
+   }
