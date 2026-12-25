@@ -36,6 +36,7 @@ In and above the message box:
 In the right panel:
 
 - **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, add a failed container's error and logs to the chat, and clean up volumes, images, builds and networks.
+- **Kubernetes tab:** see whether your workspace's Argo CD apps are synced and healthy, why pods fail, and their events and logs. It only reads and needs `kubectl`, not an Argo CD login.
 
 The [frontend guide](./frontend) has the details and limitations of each.
 
