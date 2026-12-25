@@ -1,0 +1,593 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 6a5f514e..a8c311a9 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -440,6 +440,9 @@ import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/Compos
+ import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
+ import { ComposerSurface } from "./chat/ComposerSurface";
+ import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
++import { piCompactionDeadlineMs } from "./chat/piPromptCache";
++import { usePiCompactionMinTokens } from "./chat/usePiCompactionMinTokens";
++import { usePiPromptCacheExpiry } from "./chat/usePiPromptCacheExpiry";
+ import {
+   deriveLatestContextWindowSnapshot,
+   hasDismissedResumeCompaction,
+@@ -3092,8 +3095,8 @@ export default function ChatView(props: ChatViewProps) {
+   const compactDisabled = compactThreadUnavailable || isWorking || missingWorkspace !== null;
+   // The context window is the current conversation's, so neither a handoff destination nor
+   // the fresh session armed by /clear inherits it.
+-  const resumeCompactionDeadlineMs =
+-    activeContextWindow &&
++  const offersResumeCompaction =
++    activeContextWindow !== null &&
+     pendingHandoff === null &&
+     !freshSessionPending &&
+     resolveIdleCompaction(
+@@ -3104,14 +3107,29 @@ export default function ChatView(props: ChatViewProps) {
+     !nativeResumeCompactionDismissed &&
+     !compactDisabled &&
+     !hasHeldQueuedRuns &&
+-    multipleModelSelections === null
+-      ? resumeCompactionAvailableAtMs({
+-          provider: selectedProvider,
+-          usedTokens: activeContextWindow.usedTokens,
+-          updatedAt: activeContextWindow.updatedAt,
+-          promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
+-        })
+-      : null;
++    multipleModelSelections === null;
++  // Pi reports no cache lifetime to T3 Code, so its threads' comes from their session file.
++  const [piCompactionMinTokens] = usePiCompactionMinTokens();
++  const piCacheExpiresAt = usePiPromptCacheExpiry({
++    environmentId,
++    threadId,
++    sessionFile:
++      offersResumeCompaction &&
++      activeProviderThread?.driver === "pi" &&
++      activeContextWindow.usedTokens >= piCompactionMinTokens
++        ? (activeProviderThread.nativeThreadRef?.nativeId ?? null)
++        : null,
++    usageUpdatedAt: activeContextWindow?.updatedAt ?? "",
++  });
++  const resumeCompactionDeadlineMs = offersResumeCompaction
++    ? (piCompactionDeadlineMs(piCacheExpiresAt, activeContextWindow.updatedAt) ??
++      resumeCompactionAvailableAtMs({
++        provider: selectedProvider,
++        usedTokens: activeContextWindow.usedTokens,
++        updatedAt: activeContextWindow.updatedAt,
++        promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
++      }))
++    : null;
+   const resumeCompactionAvailable = useDeadlinePassed(resumeCompactionDeadlineMs);
+   const resumeCompactionTokens =
+     activeContextWindow && resumeCompactionAvailable ? activeContextWindow.usedTokens : null;
+diff --git a/apps/web/src/components/chat/PiIdleCompaction.tsx b/apps/web/src/components/chat/PiIdleCompaction.tsx
+new file mode 100644
+index 00000000..5f4ed34e
+--- /dev/null
++++ b/apps/web/src/components/chat/PiIdleCompaction.tsx
+@@ -0,0 +1,171 @@
++import { useAtomValue } from "@effect/atom-react";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  keptProviderTurns,
++  latestProviderTurnTokenUsage,
++} from "@t3tools/client-runtime/state/context-window";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { CommandId, type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
++import { IDLE_COMPACTION_TEXT } from "@t3tools/contracts/orchestrationV2";
++import { resolveIdleCompaction } from "@t3tools/contracts/settings";
++import { useEffect, useEffectEvent, useRef, useState } from "react";
++
++import { useAssetUrlRefresh } from "../../assets/assetUrls";
++import { useQuietThreadProjection, useQuietThreadShells } from "../../state/entities";
++import { useConnectedEnvironmentIds } from "../../state/environments";
++import { serverEnvironment } from "../../state/server";
++import { threadEnvironment } from "../../state/threads";
++import { useOrchestrationCommand } from "../../state/use-orchestration-command";
++import { DEFAULT_INTERACTION_MODE } from "../../types";
++import { idleRunId, isCompactionDue, type PiCacheReading } from "./piIdleCompaction.logic";
++import { fetchPiPromptCacheExpiry, piCompactionDeadlineMs } from "./piPromptCache";
++import { usePiCompactionMinTokens } from "./usePiCompactionMinTokens";
++
++const CHECK_MS = 15_000;
++/** A thread that does not load in this time is skipped, so it cannot hold up the others. */
++const READ_TIMEOUT_MS = 30_000;
++
++/** Loads one thread for as long as it takes to learn its size and when its cache expires. */
++function PiCacheReader(props: {
++  readonly thread: EnvironmentThreadShell;
++  readonly runId: string;
++  readonly onRead: (reading: PiCacheReading | null) => void;
++}) {
++  const { thread, runId } = props;
++  const projection =
++    useQuietThreadProjection(scopeThreadRef(thread.environmentId, thread.id))?.projection ?? null;
++  const run = projection?.runs.find(({ id }) => id === runId);
++  const providerThread = projection?.providerThreads.find(
++    ({ id }) => id === projection.thread.activeProviderThreadId,
++  );
++  const usage = projection
++    ? latestProviderTurnTokenUsage(keptProviderTurns(projection), projection, providerThread)
++    : null;
++  const blocked =
++    projection?.runs.some(({ status }) => status === "queued") === true ||
++    projection?.contextTransfers.some(({ status }) => status === "pending") === true;
++  const sessionFile =
++    providerThread?.driver === "pi" && !blocked
++      ? (providerThread.nativeThreadRef?.nativeId ?? null)
++      : null;
++  const mintUrl = useEffectEvent(
++    useAssetUrlRefresh(
++      thread.environmentId,
++      sessionFile === null
++        ? null
++        : {
++            _tag: "media-file",
++            threadId: thread.id,
++            path: sessionFile,
++            disposition: "attachment",
++          },
++    ),
++  );
++  const onRead = useEffectEvent(props.onRead);
++  const usedTokens = usage?.usedTokens;
++  const updatedAt = usage?.updatedAt;
++  const model = run?.modelSelection.model;
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reads a file on the server once the thread has loaded.
++  useEffect(() => {
++    const controller = new AbortController();
++    const finish = (reading: PiCacheReading | null) => {
++      if (!controller.signal.aborted) onRead(reading);
++    };
++    const timer = setTimeout(() => finish(null), READ_TIMEOUT_MS);
++    const read = async () => {
++      if (sessionFile === null || usedTokens === undefined || model === undefined) return;
++      const url = await mintUrl();
++      const expiresAt =
++        url === null ? null : await fetchPiPromptCacheExpiry(url, controller.signal);
++      const expiresMs = piCompactionDeadlineMs(expiresAt ?? undefined, updatedAt);
++      finish(expiresMs === null ? null : { usedTokens, expiresMs, model });
++    };
++    read().catch(() => finish(null));
++    return () => {
++      clearTimeout(timer);
++      controller.abort();
++    };
++  }, [sessionFile, usedTokens, updatedAt, model]);
++  return null;
++}
++
++/**
++ * "Before the cache expires" for Pi threads, whichever thread is open. T3 Code's server does this
++ * for Claude only. A compaction this misses, such as while the app is closed, falls back to the
++ * chip next to Send, like Claude's.
++ */
++function PiIdleCompactor({ environmentId }: { readonly environmentId: EnvironmentId }) {
++  const settings = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings;
++  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
++  const [minTokens] = usePiCompactionMinTokens();
++  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
++  const [readings, setReadings] = useState<ReadonlyMap<string, PiCacheReading | null>>(
++    () => new Map(),
++  );
++  const [nowMs, setNowMs] = useState(() => Date.now());
++  const sent = useRef(new Set<string>());
++
++  const idle = useQuietThreadShells().flatMap((thread) => {
++    if (thread.environmentId !== environmentId || !settings) return [];
++    const { instanceId } = thread.modelSelection;
++    if (providers?.find((entry) => entry.instanceId === instanceId)?.driver !== "pi") return [];
++    if (resolveIdleCompaction(settings, instanceId) !== "beforeCacheExpires") return [];
++    const runId = idleRunId(thread, nowMs);
++    return runId === null ? [] : [{ thread, runId }];
++  });
++
++  const check = useEffectEvent(() => {
++    const checkedMs = Date.now();
++    setNowMs(checkedMs);
++    for (const { thread, runId } of idle) {
++      const reading = readings.get(runId);
++      const { model } = thread.modelSelection;
++      if (!reading || sent.current.has(runId)) continue;
++      if (!isCompactionDue({ reading, model, minTokens, nowMs: checkedMs })) continue;
++      sent.current.add(runId);
++      void startTurn({
++        environmentId,
++        input: {
++          // One per run, so several windows send the same command.
++          commandId: CommandId.make(`facelift-pi-idle-compact:${runId}`),
++          threadId: thread.id,
++          message: {
++            messageId: MessageId.make(`facelift-pi-idle-compact:${runId}`),
++            role: "user",
++            text: IDLE_COMPACTION_TEXT,
++            attachments: [],
++            // The server drops "beforeCacheExpires" for any provider but Claude, without an error.
++            idleCompaction: "onReturn",
++          },
++          modelSelection: thread.modelSelection,
++          runtimeMode: thread.runtimeMode,
++          interactionMode: DEFAULT_INTERACTION_MODE,
++          // If the thread got busy just now, this waits for that work instead of steering it.
++          dispatchMode: "start",
++        },
++      });
++    }
++  });
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A timer, for what changes with time alone.
++  useEffect(() => {
++    const timer = setInterval(() => check(), CHECK_MS);
++    return () => clearInterval(timer);
++  }, []);
++
++  // One at a time: a loaded thread keeps its whole history in memory.
++  const next = idle.find(({ runId }) => !readings.has(runId));
++  return next ? (
++    <PiCacheReader
++      key={next.runId}
++      thread={next.thread}
++      runId={next.runId}
++      onRead={(reading) => setReadings((current) => new Map(current).set(next.runId, reading))}
++    />
++  ) : null;
++}
++
++export function PiIdleCompactionCoordinator() {
++  return useConnectedEnvironmentIds().map((environmentId) => (
++    <PiIdleCompactor key={environmentId} environmentId={environmentId} />
++  ));
++}
+diff --git a/apps/web/src/components/chat/piIdleCompaction.logic.test.ts b/apps/web/src/components/chat/piIdleCompaction.logic.test.ts
+new file mode 100644
+index 00000000..3593474f
+--- /dev/null
++++ b/apps/web/src/components/chat/piIdleCompaction.logic.test.ts
+@@ -0,0 +1,59 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import { idleRunId, isCompactionDue } from "./piIdleCompaction.logic";
++
++const now = Date.parse("2026-01-01T12:00:00.000Z");
++const thread = (over: Record<string, unknown> = {}) =>
++  ({
++    archivedAt: null,
++    settledAt: null,
++    settledOverride: null,
++    snoozedUntil: null,
++    hasPendingApprovals: false,
++    hasPendingUserInput: false,
++    pendingBackgroundTasks: [],
++    providerInstanceId: "pi",
++    modelSelection: { instanceId: "pi", model: "a/b" },
++    lineage: { relationshipToParent: null },
++    latestRun: { runId: "run-1", status: "completed", completedAt: "2026-01-01T11:30:00.000Z" },
++    ...over,
++  }) as unknown as Parameters<typeof idleRunId>[0];
++
++describe("idleRunId", () => {
++  it("is the run of a thread left idle", () => {
++    expect(idleRunId(thread(), now)).toBe("run-1");
++  });
++
++  it.each([
++    ["working", { latestRun: { runId: "run-1", status: "running", completedAt: null } }],
++    ["settled", { settledOverride: "settled" }],
++    ["snoozed", { snoozedUntil: "2026-01-01T13:00:00.000Z" }],
++    ["waiting for an answer", { hasPendingUserInput: true }],
++    ["waiting for background work", { pendingBackgroundTasks: [{}] }],
++    ["a subagent", { lineage: { relationshipToParent: "subagent" } }],
++    ["moved to another provider", { modelSelection: { instanceId: "codex", model: "a/b" } }],
++    [
++      "idle for longer than any cache lasts",
++      { latestRun: { runId: "r", status: "completed", completedAt: "2026-01-01T10:30:00.000Z" } },
++    ],
++  ])("leaves a thread alone that is %s", (_, over) => {
++    expect(idleRunId(thread(over), now)).toBeNull();
++  });
++});
++
++describe("isCompactionDue", () => {
++  const reading = { usedTokens: 250_000, expiresMs: now + 60_000, model: "a/b" };
++  const due = (over: Partial<Parameters<typeof isCompactionDue>[0]> = {}) =>
++    isCompactionDue({ reading, model: "a/b", minTokens: 200_000, nowMs: now, ...over });
++
++  it("is due only in the last two minutes of the cache", () => {
++    expect(due()).toBe(true);
++    expect(due({ nowMs: now - 90_000 })).toBe(false);
++    expect(due({ nowMs: now + 60_000 })).toBe(false);
++  });
++
++  it("skips short threads and a changed model", () => {
++    expect(due({ minTokens: 300_000 })).toBe(false);
++    expect(due({ model: "a/c" })).toBe(false);
++  });
++});
+diff --git a/apps/web/src/components/chat/piIdleCompaction.logic.ts b/apps/web/src/components/chat/piIdleCompaction.logic.ts
+new file mode 100644
+index 00000000..f05c4756
+--- /dev/null
++++ b/apps/web/src/components/chat/piIdleCompaction.logic.ts
+@@ -0,0 +1,62 @@
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
++
++const MINUTE_MS = 60_000;
++/** T3 Code's own lead for Claude: enough to send the compaction while the cache is still warm. */
++const LEAD_MS = 2 * MINUTE_MS;
++/** No provider Pi reports a lifetime for keeps its cache longer. */
++const LONGEST_CACHE_MS = 60 * MINUTE_MS;
++
++type IdleThread = Pick<
++  EnvironmentThreadShell,
++  | "archivedAt"
++  | "hasPendingApprovals"
++  | "hasPendingUserInput"
++  | "latestRun"
++  | "lineage"
++  | "modelSelection"
++  | "pendingBackgroundTasks"
++  | "providerInstanceId"
++  | "settledAt"
++  | "settledOverride"
++  | "snoozedUntil"
++>;
++
++/** The finished run whose cache may still be warm, or null when T3 Code would leave the thread alone. */
++export function idleRunId(thread: IdleThread, nowMs: number): string | null {
++  const { latestRun } = thread;
++  if (latestRun?.status !== "completed") return null;
++  if (thread.archivedAt !== null || thread.settledAt !== null) return null;
++  if (thread.settledOverride === "settled") return null;
++  if (thread.snoozedUntil !== null && Date.parse(thread.snoozedUntil) > nowMs) return null;
++  if (!isListedThreadLineage(thread.lineage)) return null;
++  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return null;
++  if (thread.pendingBackgroundTasks.length > 0) return null;
++  if (thread.providerInstanceId !== thread.modelSelection.instanceId) return null;
++  const completedMs = Date.parse(latestRun.completedAt ?? "");
++  return nowMs - completedMs < LONGEST_CACHE_MS ? latestRun.runId : null;
++}
++
++/** What a thread's last run left behind. */
++export interface PiCacheReading {
++  readonly usedTokens: number;
++  readonly expiresMs: number;
++  /** The cache is per model. */
++  readonly model: string;
++}
++
++/** Shortly before the cache expires. After that, compacting would read everything uncached. */
++export function isCompactionDue(input: {
++  readonly reading: PiCacheReading;
++  readonly model: string;
++  readonly minTokens: number;
++  readonly nowMs: number;
++}): boolean {
++  const { reading, nowMs } = input;
++  return (
++    reading.model === input.model &&
++    reading.usedTokens >= input.minTokens &&
++    nowMs >= reading.expiresMs - LEAD_MS &&
++    nowMs < reading.expiresMs
++  );
++}
+diff --git a/apps/web/src/components/chat/piPromptCache.test.ts b/apps/web/src/components/chat/piPromptCache.test.ts
+index b1fb885b..068a7888 100644
+--- a/apps/web/src/components/chat/piPromptCache.test.ts
++++ b/apps/web/src/components/chat/piPromptCache.test.ts
+@@ -1,6 +1,10 @@
+ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+ 
+-import { fetchPiPromptCacheExpiry, piPromptCacheExpiry } from "./piPromptCache";
++import {
++  fetchPiPromptCacheExpiry,
++  piCompactionDeadlineMs,
++  piPromptCacheExpiry,
++} from "./piPromptCache";
+ 
+ const START = Date.parse("2026-12-25T10:00:00.000Z");
+ const at = (minutes: number) => new Date(START + minutes * 60_000).toISOString();
+@@ -118,3 +122,18 @@ describe("fetchPiPromptCacheExpiry", () => {
+     expect(await load()).toBeNull();
+   });
+ });
++
++describe("piCompactionDeadlineMs", () => {
++  const replied = "2026-01-01T10:00:00.000Z";
++
++  it("is when the cache expires", () => {
++    const expiresAt = "2026-01-01T11:00:00.000Z";
++    expect(piCompactionDeadlineMs(expiresAt, replied)).toBe(Date.parse(expiresAt));
++  });
++
++  it("is unknown without an expiry, or with one from before the last reply", () => {
++    expect(piCompactionDeadlineMs(undefined, replied)).toBeNull();
++    expect(piCompactionDeadlineMs("2026-01-01T09:30:00.000Z", replied)).toBeNull();
++    expect(piCompactionDeadlineMs("2026-01-01T11:00:00.000Z", undefined)).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/chat/piPromptCache.ts b/apps/web/src/components/chat/piPromptCache.ts
+index 19343467..1a79aa4f 100644
+--- a/apps/web/src/components/chat/piPromptCache.ts
++++ b/apps/web/src/components/chat/piPromptCache.ts
+@@ -58,6 +58,18 @@ export function piPromptCacheExpiry(tail: string): string | null | undefined {
+   return next === null ? null : undefined;
+ }
+ 
++/**
++ * When to offer compacting: once the cache is gone. Null when that is unknown, or when the expiry
++ * was read before the last reply and is about to be replaced.
++ */
++export function piCompactionDeadlineMs(
++  expiresAt: string | undefined,
++  usageUpdatedAt: string | undefined,
++): number | null {
++  const deadline = Date.parse(expiresAt ?? "");
++  return deadline > Date.parse(usageUpdatedAt ?? "") ? deadline : null;
++}
++
+ /** Reads no more of the session file at `url` than it takes to find the last reply. */
+ export async function fetchPiPromptCacheExpiry(
+   url: string,
+diff --git a/apps/web/src/components/chat/usePiCompactionMinTokens.ts b/apps/web/src/components/chat/usePiCompactionMinTokens.ts
+new file mode 100644
+index 00000000..51682c29
+--- /dev/null
++++ b/apps/web/src/components/chat/usePiCompactionMinTokens.ts
+@@ -0,0 +1,12 @@
++import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
++import * as Schema from "effect/Schema";
++
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++
++/** How large a Pi thread has to be for the chip. Starts at T3 Code's threshold for Claude. */
++export const usePiCompactionMinTokens = () =>
++  useLocalStorage(
++    "facelift:pi-compaction-min-tokens",
++    COMPACTION_SUGGESTION_MIN_TOKENS,
++    Schema.Number,
++  );
+diff --git a/apps/web/src/components/settings/PiCompactChipRow.tsx b/apps/web/src/components/settings/PiCompactChipRow.tsx
+new file mode 100644
+index 00000000..a931dc70
+--- /dev/null
++++ b/apps/web/src/components/settings/PiCompactChipRow.tsx
+@@ -0,0 +1,54 @@
++import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@t3tools/shared/claudeCompaction";
++import { T, useGT } from "gt-react";
++
++import { usePiCompactionMinTokens } from "../chat/usePiCompactionMinTokens";
++import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
++import { SettingResetButton, SettingsRow } from "./settingsLayout";
++
++/** T3 Code's own threshold is fixed, for Claude too, so this one is kept on this device. */
++export function PiCompactChipRow() {
++  const gt = useGT();
++  const [minTokens, setMinTokens] = usePiCompactionMinTokens();
++  return (
++    <SettingsRow
++      devicePreference
++      id="pi-compact-chip"
++      title={gt`Compact idle Pi threads over`}
++      description={gt`Pi threads follow the setting above once they hold this many tokens. Each Pi provider can override when.`}
++      resetAction={
++        minTokens === COMPACTION_SUGGESTION_MIN_TOKENS ? null : (
++          <SettingResetButton
++            ariaLabel={gt`Reset compact idle Pi threads over to default`}
++            onClick={() => setMinTokens(COMPACTION_SUGGESTION_MIN_TOKENS)}
++          />
++        )
++      }
++      control={
++        <div className="flex shrink-0 items-center gap-2">
++          <NumberField
++            value={minTokens}
++            min={10_000}
++            max={1_000_000}
++            size="sm"
++            className="w-24"
++            onValueCommitted={(value) => {
++              if (value !== null) setMinTokens(value);
++            }}
++          >
++            <NumberFieldGroup>
++              <NumberFieldInput
++                aria-label={gt`Tokens before an idle Pi thread is compacted`}
++                onKeyDown={(event) => {
++                  if (event.key === "Enter") event.currentTarget.blur();
++                }}
++              />
++            </NumberFieldGroup>
++          </NumberField>
++          <span className="text-xs text-muted-foreground">
++            <T>tokens</T>
++          </span>
++        </div>
++      }
++    />
++  );
++}
+diff --git a/apps/web/src/components/settings/ProviderSettingsPanel.tsx b/apps/web/src/components/settings/ProviderSettingsPanel.tsx
+index b9544112..4e8bf40b 100644
+--- a/apps/web/src/components/settings/ProviderSettingsPanel.tsx
++++ b/apps/web/src/components/settings/ProviderSettingsPanel.tsx
+@@ -125,6 +125,7 @@ import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
+ import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
+ import { providerClients } from "./providerDriverMeta";
+ import { useSearchableSetting } from "./settingsSearch";
++import { PiCompactChipRow } from "./PiCompactChipRow";
+ import { CompactIdleThreadsRow } from "./SettingsPanels";
+ import { durationToSeconds, PROVIDER_HEALTH_INTERVAL_STEP_SECONDS } from "./SettingsPanels.logic";
+ import {
+@@ -1083,6 +1084,7 @@ export function EnvironmentProviderSettings({
+           }
+         />
+         <CompactIdleThreadsRow />
++        <PiCompactChipRow />
+       </SettingsSection>
+ 
+       {isAddInstanceDialogOpen && !readOnly ? (
+diff --git a/apps/web/src/routes/__root.tsx b/apps/web/src/routes/__root.tsx
+index 7680b2b2..7c8e62a9 100644
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -1,3 +1,4 @@
++import { PiIdleCompactionCoordinator } from "../components/chat/PiIdleCompaction";
+ import { PiLimitCoordinator } from "../components/chat/PiLimitRecovery";
+ import { useBroadcastMode } from "~/hooks/useBroadcastMode";
+ import { reportClientError } from "~/lib/clientErrorReporting";
+@@ -223,6 +224,7 @@ function RootRouteBranch() {
+       <ThreadHandoffDialogHost />
+       <ThreadWorkspaceDialogHost />
+       <PiLimitCoordinator />
++      <PiIdleCompactionCoordinator />
+       <ProjectCloneToastCoordinator />
+       <ConnectDeviceApprovalCoordinator />
+       {isElectron ? <DesktopHostRequestNotice /> : null}
+diff --git a/packages/provider-pi/src/settings.ts b/packages/provider-pi/src/settings.ts
+index a33ee4e8..dbef2184 100644
+--- a/packages/provider-pi/src/settings.ts
++++ b/packages/provider-pi/src/settings.ts
+@@ -1,6 +1,10 @@
+ // Shared with the client settings form; keep schema code browser-safe.
+ import { CustomModelSetting } from "@t3tools/contracts/model";
+-import { makeBinaryPathSetting, makeProviderSettingsSchema } from "@t3tools/contracts/settings";
++import {
++  IDLE_COMPACTION_MODES,
++  makeBinaryPathSetting,
++  makeProviderSettingsSchema,
++} from "@t3tools/contracts/settings";
+ import * as Effect from "effect/Effect";
+ import * as Schema from "effect/Schema";
+ 
+@@ -25,13 +29,29 @@ export const PiSettings = makeProviderSettingsSchema(
+         providerSettingsForm: { clearWhenEmpty: "omit" },
+       }),
+     ),
++    idleCompaction: Schema.Literals([
++      "default",
++      ...IDLE_COMPACTION_MODES.map(({ value }) => value),
++    ]).pipe(
++      Schema.withDecodingDefault(Effect.succeed("default" as const)),
++      Schema.annotateKey({
++        title: "Compact idle threads",
++        description:
++          "When to compact a long idle thread: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
++        providerSettingsForm: {
++          control: "select",
++          options: [{ value: "default", label: "Use default" }, ...IDLE_COMPACTION_MODES],
++          clearWhenEmpty: "omit",
++        },
++      }),
++    ),
+     customModels: Schema.Array(CustomModelSetting).pipe(
+       Schema.withDecodingDefault(Effect.succeed([])),
+       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+     ),
+   },
+   {
+-    order: ["binaryPath", "launchArgs"],
++    order: ["binaryPath", "idleCompaction", "launchArgs"],
+   },
+ );
+ export type PiSettings = typeof PiSettings.Type;
