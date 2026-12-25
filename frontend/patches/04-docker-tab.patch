@@ -2232,17 +2232,17 @@ index 00000000..94d50eea
 +});
 +
 +it("finds the thread whose worktree a stack was started from", () => {
-+  const stack = groupStacks([container({ folder: "/w/office/t3-1/docker" })], "").other[0]!;
-+  const threads = [{ worktreePath: null }, { worktreePath: "/w/office/t3-10" }];
++  const stack = groupStacks([container({ folder: "/w/shop/t3-1/docker" })], "").other[0]!;
++  const threads = [{ worktreePath: null }, { worktreePath: "/w/shop/t3-10" }];
 +  expect(stackThread(stack, threads)).toBeNull();
-+  const owner = { worktreePath: "/w/office/t3-1" };
++  const owner = { worktreePath: "/w/shop/t3-1" };
 +  expect(stackThread(stack, [...threads, owner])).toBe(owner);
 +});
 +
 +it("shortens a failed mount to the file and the reason", () => {
 +  const error =
-+    'OCI runtime create failed: error mounting "/w/office/librechat.yaml" to rootfs at "/app/librechat.yaml": mount src=/w/office/librechat.yaml: not a directory: Are you trying to mount a directory onto a file (or vice-versa)?';
-+  expect(startErrorReason(error)).toBe("error mounting librechat.yaml: not a directory");
++    'OCI runtime create failed: error mounting "/w/shop/config.yaml" to rootfs at "/app/config.yaml": mount src=/w/shop/config.yaml: not a directory: Are you trying to mount a directory onto a file (or vice-versa)?';
++  expect(startErrorReason(error)).toBe("error mounting config.yaml: not a directory");
 +});
 +
 +describe("containerReport", () => {
