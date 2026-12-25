@@ -14,6 +14,7 @@ T3 Code's own interface with small patches applied. It goes with the [Facelift t
 | [`08-hairline-usage-limits`](./patches/08-hairline-usage-limits.patch) | Redesigns the usage limits rows in the thread details card to match **Context**'s hairline progress bar and vertical pace tick. Limit groups start collapsed and show the `5h · 7d` pair (with warning colors carried up) instead of only **Weekly**. For Antigravity, the collapsed summary defaults to the Gemini pool, and expanding groups the rows under **Gemini** and **Claude & GPT**. Needs patch 03. |
 | [`09-ci-tab`](./patches/09-ci-tab.patch) | Adds a **CI** tab to the right panel (press `I` in an empty panel) for GitHub Actions (`gh`) and Azure Pipelines (`az` with the `azure-devops` extension). Lists runs on the thread's branch first with failures on top, filters by workflow, expands rows to show job and failed-step details, opens live watch or failed logs in a terminal tab, reruns or cancels runs (cancelling asks first), and adds a failure summary plus the last 50 failed log lines to the message box. Respects **Settings → Source control & issues** (GitHub/Azure DevOps toggles and per-owner/repo `gh` account overrides, without changing `gh auth switch`). Auto-detects GitHub remotes (including `github-*` SSH host aliases), scans nested git repositories when the workspace folder itself is not a git repo (with a repo switcher in the scope bar), and finds the Azure DevOps project that builds the workspace's GitHub repositories with the `az login` account (needs `curl`; asks for the org and project only when that finds none or several), remembering it per workspace. Reads through the same hidden terminal as patch 04, with the same limits. Tested on macOS only. Needs patches 04 and 07. |
 | [`10-log-view`](./patches/10-log-view.patch) | Opens **Logs** from the Docker, Kubernetes and CI tabs in a right-panel tab of their own instead of a terminal. Find, an errors-only filter, times, line wrapping, and **Add to chat** for selected lines. Docker and Kubernetes logs stream live, starting with the last 1,000 lines (200 or 5,000 for choice); Kubernetes logs switch between containers and to the run before the last restart. CI logs are split by step and open at the failed one; an unfinished GitHub job shows only step progress, because `gh` has no log until the job is done. When the panel is wide, such as expanded, the list shows next to the log. **Open in terminal** stays in the log's menu. **Compose up** shows its output here too, instead of in a terminal: the tab closes when it succeeds and stays open with the error when it fails. It runs through your own shell, so variables from your startup files reach the Compose file. The output is kept until T3 Code reloads. A live log stops by itself about three minutes after its window is gone, where `/bin/sh` supports `read -t` (macOS does; `dash` does not). Keeps at most the last 400 KB of a CI log. Tested on macOS only. Needs patches 04, 07 and 09. |
+| [`11-agent-tools`](./patches/11-agent-tools.patch) | Lets agents use what the Docker and Kubernetes tabs know, and open the Docker, Kubernetes, CI and log tabs in your window. It needs [one more step](#tools-for-agents). The build makes a small MCP server from the tabs' own code. The Kubernetes tab saves the cluster and namespace you pick to `~/.local/state/facelift` on the thread's machine, so agents ask the same one, in every worktree of the repository. A tab opens only while the agent is working and its thread is on screen, and leaves your keyboard focus where it is. Otherwise the agent is told that it didn't open. While an agent works, the thread on screen keeps one hidden terminal open for this. Tested on macOS only. Needs patches 04, 07, 09 and 10. |
 
 ## Build
 
@@ -26,6 +27,35 @@ bash frontend/build.sh
 This gets the T3 Code source for the version you have installed, applies the patches, checks and builds it. The first time, choose **View > Use Custom Frontend…** in T3 Code, paste `~/.local/share/facelift/frontend` and choose **Trust and Use**.
 
 A custom frontend runs with your T3 Code permissions, so read the patches first.
+
+## Tools for agents
+
+The build also makes an MCP server. Add it once. It needs Node on your `PATH`.
+
+- **Claude, Codex and the other agents T3 Code gives its servers to:** in `~/.t3/userdata/settings.json`, add this under `mcpServers`, or add the same command in **Settings → Tools**. Use your own home folder.
+
+  ```json
+  "facelift": { "command": "node", "args": ["/Users/you/.local/share/facelift/mcp/server.mjs"] }
+  ```
+
+- **Pi**, which T3 Code gives no MCP servers:
+
+  ```sh
+  pi mcp add facelift -- node ~/.local/share/facelift/mcp/server.mjs
+  ```
+
+Then start a new thread, and open the Kubernetes tab once in each project so the agent knows your cluster.
+
+| Tool | What it does |
+| --- | --- |
+| `docker_containers`, `docker_logs` | This workspace's containers, why any failed, and their logs. |
+| `docker_action` | Starts, stops or restarts one container of this workspace. It refuses others and never deletes. |
+| `kubernetes_status`, `kubernetes_events`, `kubernetes_logs` | Apps, failing pods, events and logs in the cluster you picked. They only read. |
+| `open_tab` | Opens the Docker, Kubernetes or CI tab, or the live log of a container or pod. |
+
+These limits are only about these tools: an agent that can use a shell can still run `docker` and `kubectl` itself. Logs go to the model as they are, and can hold secrets.
+
+To remove it, delete the entry from the settings, or run `pi mcp remove facelift`.
 
 ## Update
 
