@@ -27,6 +27,7 @@ In the thread details card:
 - **Token breakdown:** cached input (with its share of all input), new input and output under **Context**. Click **Context** to hide or show these rows.
 - **Prompt cache countdown:** how long until the provider drops its cache. Works for Claude, and for Claude models on Pi when the provider reports a cache lifetime.
 - **Usage limits on Pi threads:** your subscription's limits, taken from the matching provider in T3 Code.
+- **Hairline usage limits:** replaces the filled limit tiles with thin rows that match **Context**, starts collapsed with `5h · 7d` at a glance (Gemini by default on Antigravity), and groups Antigravity's pools cleanly when expanded.
 
 In and above the message box:
 
