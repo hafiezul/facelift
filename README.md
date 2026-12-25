@@ -28,13 +28,14 @@ In the thread details card:
 - **Prompt cache countdown:** how long until the provider drops its cache. Works for Claude, and for Claude models on Pi when the provider reports a cache lifetime.
 - **Usage limits on Pi threads:** your subscription's limits, taken from the matching provider in T3 Code.
 
-Above the message box:
+In and above the message box:
 
 - **Auto-continue on Pi threads:** when a usage limit stops a thread, it continues by itself after the reset. If the reset time isn't known, one click continues every thread that hit the same limit.
+- **Compact idle Pi threads:** T3 Code's idle compaction setting for Claude works on Pi too, either when you return or just before the prompt cache expires.
 
 In the right panel:
 
-- **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, and clean up volumes, images, builds and networks.
+- **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, add a failed container's error and logs to the chat, and clean up volumes, images, builds and networks.
 
 The [frontend guide](./frontend) has the details and limitations of each.
 
