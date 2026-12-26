@@ -34,13 +34,14 @@ In and above the message box:
 - **Auto-continue on Pi threads:** when a usage limit stops a thread, it continues by itself after the reset. If the reset time isn't known, one click continues every thread that hit the same limit.
 - **Compact idle Pi threads:** T3 Code's idle compaction setting for Claude works on Pi too, either when you return or just before the prompt cache expires.
 
-In the right panel:
+On one **Operations** page, open from any thread with `⌘⇧U` or from the sidebar, which also shows what failed:
 
-- **Docker tab:** see and control containers, starting with the ones from your workspace. Start a whole stack, run Compose up, open logs or a shell, add a failed container's error and logs to the chat, and clean up volumes, images, builds and networks.
-- **Kubernetes tab:** see whether your workspace's Argo CD apps are synced and healthy, why pods fail, and their events and logs. It only reads and needs `kubectl`, not an Argo CD login.
-- **CI tab:** see GitHub Actions and Azure Pipelines runs for your workspace's branch, inspect failed jobs and steps, rerun or cancel runs, and add a failure report to chat.
-- **Logs:** read Docker, Kubernetes and CI logs in the panel. Find text, show only errors, and add the lines you select to chat.
-- **Tools for agents:** agents can see your workspace's containers and the cluster you picked, and open these tabs for you. The build [sets this up](./frontend/README.md#tools-for-agents).
+- **Overview:** what needs attention across Docker, Kubernetes and CI, and what can't be checked.
+- **Docker:** see and control containers on your machine. Start a whole stack, run Compose up, open logs or a shell, and clean up volumes, images, builds and networks.
+- **Kubernetes:** see whether Argo CD apps are synced and healthy, why pods fail, and their events and logs. It only reads and needs `kubectl`, not an Argo CD login.
+- **CI:** see GitHub Actions and Azure Pipelines runs of your projects, open a failed run at the step that failed, and rerun or cancel runs.
+- **Logs and chats:** find text in a log, show only errors, add a failure to any thread, or keep a list or log open beside a chat.
+- **Tools for agents:** agents can see your workspace's containers and the cluster you picked, and offer to open these views. The build [sets this up](./frontend/README.md#tools-for-agents).
 
 The [frontend guide](./frontend) has the details and limitations of each.
 
